@@ -6,7 +6,6 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::SystemTime;
 
 // PLAN: assumed the framework paths below (craft::text::ui re-exports, craft_ui widgets and runtime, craft::font_manager).
 use craft::behavior::EditEvent;
@@ -1222,7 +1221,7 @@ pub(crate) fn controls(app: &mut VectorcraftApp, ui: &mut Ui, rows: CharacterRow
     let before = font_menu::picker_settings(app);
     let mut settings = before.clone();
     let document = font_menu::document_family_set(app);
-    let recent = font_menu::recently_added_set(app, SystemTime::now());
+    let recent = font_menu::recently_added_set(app, font_menu::added_clock());
     let sets = font_menu::family_sets(Some(&document[..]), &recent[..]);
     let sample = font_menu::sample_text(app);
     let unit = type_unit(app);

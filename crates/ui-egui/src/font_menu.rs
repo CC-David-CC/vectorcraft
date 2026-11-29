@@ -149,7 +149,7 @@ impl PickerHold {
 
 /// The time the Recently Added filter counts back from. On wasm, which has no installed fonts to date,
 /// the Unix epoch.
-fn added_clock() -> SystemTime {
+pub(crate) fn added_clock() -> SystemTime {
     #[cfg(not(target_arch = "wasm32"))]
     {
         SystemTime::now()
