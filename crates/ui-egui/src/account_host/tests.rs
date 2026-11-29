@@ -37,6 +37,16 @@ fn begin_save(app: &mut VectorcraftApp, events: &RefCell<Vec<AccountIntent>>, pa
 }
 
 #[test]
+fn closing_the_account_tab_requests_desktop_review_and_keeps_the_drawing() {
+    let (mut app, events) = editor();
+    let shape = rectangle(&mut app, 10.0);
+    crate::doc_windows::close_window(&mut app, (0, 1)).unwrap();
+    assert!(matches!(&events.borrow()[..], [AccountIntent::Close]));
+    assert!(app.account_project_state().unwrap().dirty);
+    assert!(app.session.active().unwrap().doc.node(shape).is_some());
+}
+
+#[test]
 fn hosted_save_adopts_the_exact_receipt_and_leaves_later_edits_dirty() {
     let (mut app, events) = editor();
     let first = rectangle(&mut app, 10.0);
