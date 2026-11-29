@@ -147,6 +147,9 @@ impl VectorcraftApp {
 
     /// [`Self::run`]'s work.
     fn run_now(&mut self, id: &str, params: Value) -> Result<Value, String> {
+        if let Some(result) = self.route_account_command(id, &params) {
+            return result;
+        }
         self.run_count = self.run_count.wrapping_add(1);
         // In debug builds the app's own calls are held to the params descriptions too (#1442): a
         // panel passing a key its command doesn't read shows up in the tests. Saved steps aren't

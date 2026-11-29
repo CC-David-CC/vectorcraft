@@ -105,6 +105,7 @@ impl VectorcraftApp {
         let host = Arc::new(Host::builder(app_info()).i18n(i18n::shared()).build());
         Self {
             session,
+            account_host: Default::default(),
             ui: UiState::default(),
             views,
             view_uids,
@@ -420,6 +421,12 @@ impl VectorcraftApp {
     /// merge being computed is applied. With nothing to ask, the window closes and no recovery
     /// copies are left behind.
     pub fn close_decision(&mut self) -> CloseDecision {
+        if self.services.account_dispatch.is_some() {
+            if let Err(error) = self.account_intent(crate::account_host::AccountIntent::Close) {
+                self.status(error);
+            }
+            return CloseDecision::Hold;
+        }
         unsaved::finish_pending(self);
         if self.session.script_running() {
             dialogs::script_run::ask_to_close(self);
