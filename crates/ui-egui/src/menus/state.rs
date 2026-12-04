@@ -172,6 +172,9 @@ fn east_asian_hidden(app: &VectorcraftApp, id: &str) -> bool {
 /// another stands in for ([`swapped_out`]) or an East Asian item with those options hidden
 /// ([`east_asian_hidden`]).
 pub fn shown_state(app: &VectorcraftApp, id: &str, p: &Value) -> Option<(bool, Option<bool>)> {
+    if app.services.account_dispatch.is_some() && crate::community::standalone_command(id) {
+        return None;
+    }
     let en = enabled(app, id) && (id != crate::addons::select::link_status::COMMAND || crate::addons::select::link_status::enabled(app, p));
     if (!en && hidden_when_disabled(id)) || swapped_out(app, id) || east_asian_hidden(app, id) {
         return None;

@@ -10,6 +10,11 @@ use crate::{VectorcraftApp, icons};
 /// Discord's brand colour (a colour, not a logo).
 const DISCORD: Color32 = Color32::from_rgb(0x58, 0x65, 0xF2);
 
+/// Commands that open standalone community and release pages.
+pub(crate) fn standalone_command(id: &str) -> bool {
+    matches!(id, "help.discord" | "help.website" | "help.appPage" | "help.github" | "help.checkForUpdates" | "help.links")
+}
+
 /// The Discord button's label, height and width.
 fn discord_layout(ui: &Ui, large: bool) -> (std::sync::Arc<egui::Galley>, f32, f32) {
     let (h, font, label) =

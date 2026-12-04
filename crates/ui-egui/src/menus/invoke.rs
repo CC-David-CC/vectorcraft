@@ -167,6 +167,9 @@ pub(crate) fn graph_dialog(app: &mut VectorcraftApp, id: &str) -> Result<Value, 
 }
 
 pub fn invoke(app: &mut VectorcraftApp, id: &str, p: Value) {
+    if app.services.account_dispatch.is_some() && crate::community::standalone_command(id) {
+        return;
+    }
     if waits_for_ime(app, id) {
         return;
     }

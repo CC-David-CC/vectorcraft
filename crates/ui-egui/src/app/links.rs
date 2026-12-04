@@ -45,6 +45,9 @@ impl VectorcraftApp {
 
     /// Run a Help link command and open the URL it returns.
     pub fn open_link(&mut self, id: &str) {
+        if self.services.account_dispatch.is_some() && crate::community::standalone_command(id) {
+            return;
+        }
         if let Ok(v) = self.run(id, serde_json::json!({}))
             && let Some(u) = v["url"].as_str()
         {

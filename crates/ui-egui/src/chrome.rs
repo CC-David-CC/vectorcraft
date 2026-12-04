@@ -167,7 +167,7 @@ pub fn app_bar(app: &mut VectorcraftApp, ui: &mut Ui) {
                     app.ui.status = e;
                 }
             }
-            if discord {
+            if discord && app.services.account_dispatch.is_none() {
                 ui.add_space(10.0);
                 crate::community::discord_button(app, ui, false);
             }

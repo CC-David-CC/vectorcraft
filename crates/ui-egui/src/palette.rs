@@ -1349,10 +1349,14 @@ pub fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
     let t = Tokens::get(ctx);
     let q = app.ui.palette_query.to_lowercase();
     let entries = entries_in(ctx, crate::i18n::current(), app.services.native_menu.is_some());
-    let recent = recent(&entries.list, &app.ui.recent_commands);
+    let hosted = app.services.account_dispatch.is_some();
+    let visible = |id: &str| !hosted || !crate::community::standalone_command(id);
+    let mut recent = recent(&entries.list, &app.ui.recent_commands);
+    recent.retain(|command| visible(&command.id));
     // An empty search lists the recent picks, most recent first, so Enter runs the last pick again.
     let empty = app.ui.palette_query.trim().is_empty();
     let mut matches = if empty { recent.clone() } else { matching(&entries, &q, &app.ui.recent_commands, &app.ui.command_uses) };
+    matches.retain(|command| visible(&command.id));
     let total = matches.len();
     // The highlighted result (#1757): Up and Down move it (wrapping), Page Up and Page Down move it
     // by a page, the pointer over a result takes it, and a new query starts again from the first.
@@ -1693,7 +1697,7 @@ pub fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
                 } else if typed.trim().is_empty() {
                     recent.first().copied()
                 } else {
-                    matching(&entries, &typed, &app.ui.recent_commands, &app.ui.command_uses).first().copied()
+                    matching(&entries, &typed, &app.ui.recent_commands, &app.ui.command_uses).into_iter().find(|command| visible(&command.id))
                 };
                 if let Some(e) = picked {
                     run = Some(e.id.clone());

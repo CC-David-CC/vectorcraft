@@ -1657,7 +1657,7 @@ pub fn run_command(app: &mut VectorcraftApp, id: &str, p: &Value) -> Option<Resu
                 snapshot
                     .entries
                     .iter()
-                    .filter(|e| listed(ov, e))
+                    .filter(|e| listed(ov, e) && !(app.services.account_dispatch.is_some() && crate::community::standalone_command(&e.key)))
                     .filter(|e| q.is_empty() || e.label.to_lowercase().contains(&q) || e.key.to_lowercase().contains(&q))
                     .map(|e| json!({"id": e.key, "label": e.label, "group": e.group, "shortcut": effective_with(&km, &e.key), "hold": hold_of(&app.ui.shortcut_holds, &e.key), "default": default_of(&e.key), "overridden": crate::keymap::has_override(ov, &e.key)}))
                     .collect(),
@@ -1910,6 +1910,7 @@ impl DialogView {
 }
 
 pub fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
+    let hosted = app.services.account_dispatch.is_some();
     let Some(mut d) = app.ui.dialog.clone() else { return };
     let t = Tokens::get(ctx);
     ctx.input(|i| note_backtick_text(&i.events));
@@ -2031,7 +2032,7 @@ pub fn show(app: &mut VectorcraftApp, ctx: &egui::Context) {
                 }
             });
             egui::ScrollArea::vertical().max_height(360.0).auto_shrink([false, false]).show(ui, |ui| {
-                for (i, e) in view.entries.iter().enumerate().filter(|(_, e)| e.is_tool == tools && listed(km.overrides(), e)) {
+                for (i, e) in view.entries.iter().enumerate().filter(|(_, e)| e.is_tool == tools && listed(km.overrides(), e) && !(hosted && crate::community::standalone_command(&e.key))) {
                     let sc = match &km {
                         Cow::Borrowed(_) => view.texts.get(i).cloned().flatten(),
                         Cow::Owned(km) => dialog_shortcuts_with(km, &e.key, view.backtick.as_deref()),
