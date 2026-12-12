@@ -82,10 +82,17 @@ pub fn apply_runtime(app: &mut VectorcraftApp, ctx: &egui::Context) {
 fn sync_touch(app: &mut VectorcraftApp, reported: bool, width: f32) {
     // The browser reports touch only after the first gesture. In a phone-sized
     // WebOS window the desktop panels leave no room for the initial artboard fit.
-    let touch = reported || (app.services.account_dispatch.is_some() && width < 600.0);
+    let narrow = app.services.account_dispatch.is_some() && width < 600.0;
+    let touch = reported || narrow;
     if touch != app.touch_screen {
         app.touch_screen = touch;
         crate::workspaces::sync_touch_workspace(app, touch);
+        // Touch keeps the full Properties column and opens Align. Start both
+        // on the icon rail so the canvas has real space for its initial fit.
+        if narrow && app.session.prefs.touch_workspace && crate::panel_docking::collapse_dock(app, Some(true)).is_ok() {
+            app.ui.open_panel = None;
+            crate::doc_windows::unfit_all(app);
+        }
     }
 }
 
@@ -104,6 +111,11 @@ mod tests {
         app.services.account_dispatch = Some(Box::new(|_| Ok(())));
         sync_touch(&mut app, false, 390.0);
         assert!(is_current(&app.ui, TOUCH));
+        assert!(crate::panel_docking::dock_collapsed(&app.ui));
+        assert!(app.ui.open_panel.is_none());
+        app.ui.open_panel = Some("align".into());
+        sync_touch(&mut app, true, 390.0);
+        assert_eq!(app.ui.open_panel.as_deref(), Some("align"));
         sync_touch(&mut app, false, 1200.0);
         assert_eq!(current_name(&app.ui), original);
         app.session.prefs.touch_workspace = false;
