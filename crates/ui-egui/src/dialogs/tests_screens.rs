@@ -1913,7 +1913,7 @@ fn the_format_rows_fit_the_right_column_at_the_default_and_least_window_sizes() 
                     r.left() >= dialog.left() - 0.5 && r.right() <= dialog.right() + 0.5,
                     "{:?} {:?} at {r:?} is outside the dialog at {dialog:?} in a {size:?} window",
                     n.role(),
-                    n.label()
+                    n.label().or_else(|| n.value())
                 );
             }
         }
