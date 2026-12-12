@@ -557,7 +557,11 @@ fn along_profile(profile: &[Point], axis: f64, closed: bool) -> Vec<[f64; 2]> {
             .find_map(|k| {
                 let [a, b] = *out.get(k)?;
                 let (p, q) = (profile.get(k)?, profile.get(k + 1)?);
-                (b >= middle).then(|| p.y + (q.y - p.y) * if b > a { (middle - a) / (b - a) } else { 0.0 })
+                if b >= middle {
+                    Some(p.y + (q.y - p.y) * if b > a { (middle - a) / (b - a) } else { 0.0 })
+                } else {
+                    None
+                }
             })
             .unwrap_or(first)
     } else {

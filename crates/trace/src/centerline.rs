@@ -509,7 +509,7 @@ impl Ink<'_> {
         }
         // The pixel's centre is at `p`'s own half-pixel; the middle is measured from `p`.
         let centre = if upright { y as f64 + 0.5 - p.y } else { x as f64 + 0.5 - p.x };
-        (sum > 0.0).then(|| Across { middle: centre + moment / sum, width: sum, soft })
+        if sum > 0.0 { Some(Across { middle: centre + moment / sum, width: sum, soft }) } else { None }
     }
     /// How much ink (pixels) lies beyond `tip`, going `dir` (a unit vector).
     fn beyond(&self, tip: Point, dir: kurbo::Vec2) -> f64 {

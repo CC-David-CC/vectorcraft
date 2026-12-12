@@ -270,7 +270,10 @@ struct Mapped {
 impl Mapped {
     fn flat_at(&self, x: f64, y: f64) -> Option<(f64, f64)> {
         let [u, v, w] = mul(&self.inverse, [x, y, 1.0]);
-        (w > 0.0 && w.is_finite()).then(|| (u / w, v / w)).filter(|(u, v)| u.is_finite() && v.is_finite())
+        if w <= 0.0 || !w.is_finite() {
+            return None;
+        }
+        Some((u / w, v / w)).filter(|(u, v)| u.is_finite() && v.is_finite())
     }
 }
 
