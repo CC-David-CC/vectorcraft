@@ -42,12 +42,14 @@ pub(super) fn home(app: &mut VectorcraftApp, ui: &mut Ui, rect: egui::Rect) {
         .collect();
     templates.push(Template::new(NEW_DIALOG_CARD, tl!("More Settings"), tl!("Custom size and units")));
     let mut links = vec![];
-    let discord = crate::credits::discord_url(app);
-    if !discord.is_empty() {
-        links.push(StartLink::url(tl!("Join our Discord"), Some(IconId::new("message-circle")), discord).primary());
-    }
-    for ((label, url), icon) in crate::community::link_urls(app).into_iter().zip(LINK_ICONS) {
-        links.push(StartLink::url(tl!(label), Some(IconId::new(icon)), url));
+    if app.services.account_dispatch.is_none() {
+        let discord = crate::credits::discord_url(app);
+        if !discord.is_empty() {
+            links.push(StartLink::url(tl!("Join our Discord"), Some(IconId::new("message-circle")), discord).primary());
+        }
+        for ((label, url), icon) in crate::community::link_urls(app).into_iter().zip(LINK_ICONS) {
+            links.push(StartLink::url(tl!(label), Some(IconId::new(icon)), url));
+        }
     }
     let mut pressed = None;
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::top_down(egui::Align::Min)));

@@ -35,16 +35,18 @@ pub struct Model {
 include!(concat!(env!("OUT_DIR"), "/credits.rs"));
 
 /// The baked tables as the About dialog's credits.
-pub fn credits() -> Credits {
+pub fn credits(link_profiles: bool) -> Credits {
     let contributors: Vec<about::Contributor> = CONTRIBUTORS
         .iter()
         .map(|c| {
             let mut row = about::Contributor::new(c.login)
-                .profile(format!("https://github.com/{}", c.login))
                 .counts(c.prs, c.commits)
                 .lines(c.lines_added, c.lines_deleted)
                 .binary(c.binary_added, c.binary_deleted)
                 .active(c.first_commit, c.last_commit);
+            if link_profiles {
+                row = row.profile(format!("https://github.com/{}", c.login));
+            }
             if let Some(name) = c.display_name {
                 row = row.display_name(name);
             }
@@ -67,8 +69,6 @@ pub(crate) fn discord_url(app: &mut VectorcraftApp) -> String {
 
 /// The About tab's contents.
 pub fn about_info(app: &mut VectorcraftApp) -> AboutInfo {
-    let discord = discord_url(app);
-    let links = crate::community::link_urls(app).map(|(label, url)| AboutLink::new(tl!(label), url));
     let mut built_with =
         tl!("Part of ArtCraft. MIT OR Apache-2.0. Fonts: Source Sans 3, Inter, JetBrains Mono (OFL). Icons: Lucide (ISC) + VectorCraft.").to_string();
     // The GPU the window renders with, for bug reports (Preferences › Performance picks it).
@@ -77,9 +77,14 @@ pub fn about_info(app: &mut VectorcraftApp) -> AboutInfo {
         built_with.push_str(&crate::i18n::fmt(tl!("Graphics: {adapter}"), &[("adapter", adapter.as_str())]));
     }
     let mut info = AboutInfo::new(crate::os_window::name(), tl!("Open-source vector illustration in pure Rust."), crate::os_window::version())
-        .links(links)
         .built_with(built_with)
         .icon(crate::brand::image());
+    if app.services.account_dispatch.is_some() {
+        return info;
+    }
+    let discord = discord_url(app);
+    let links = crate::community::link_urls(app).map(|(label, url)| AboutLink::new(tl!(label), url));
+    info = info.links(links);
     if !discord.is_empty() {
         info = info.community(AboutLink::new(tl!("Join our Discord"), discord));
     }
@@ -90,7 +95,7 @@ pub fn about_info(app: &mut VectorcraftApp) -> AboutInfo {
 /// frame there is no host and nothing opens.
 pub fn open(app: &mut VectorcraftApp) {
     let (Some(host), Some(ctx)) = (app.dialogs(), app.ui_ctx.clone()) else { return };
-    let dialog = HostedAbout::new(about_info(app), credits());
+    let dialog = HostedAbout::new(about_info(app), credits(app.services.account_dispatch.is_none()));
     // An open About stays as it is: a second request has nothing to add.
     let _ = host.with(|h| h.open_unless_open_in(&ctx, dialog).ok());
 }

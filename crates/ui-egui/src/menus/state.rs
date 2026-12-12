@@ -192,6 +192,9 @@ pub(crate) fn shown_state_with(
     p: &Value,
     why_off: &mut dyn FnMut(&str) -> Option<Option<String>>,
 ) -> Option<(bool, Option<bool>)> {
+    if app.services.account_dispatch.is_some() && crate::community::standalone_command(id) {
+        return None;
+    }
     let en = why_off(id).is_none()
         && (id != "ui.menuDialog"
             || if p.get("command").and_then(Value::as_str) == Some("addon.arrange.artboardGuides") {

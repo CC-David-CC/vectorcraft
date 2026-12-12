@@ -11,6 +11,11 @@ use egui::{Color32, Ui};
 
 use crate::VectorcraftApp;
 
+/// Commands that launch standalone online services or the updater.
+pub(crate) fn standalone_command(id: &str) -> bool {
+    matches!(id, "help.discord" | "help.website" | "help.appPage" | "help.github" | "help.checkForUpdates" | "help.links")
+}
+
 /// Discord's brand colour (a colour, not a logo).
 const DISCORD: Color32 = Color32::from_rgb(0x58, 0x65, 0xF2);
 

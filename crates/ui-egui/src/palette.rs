@@ -591,6 +591,7 @@ fn entries(app: &VectorcraftApp, lang: Lang) -> Vec<HelpEntry> {
         .iter()
         .zip(params)
         .filter(|(d, _)| d.id != menus::TODO)
+        .filter(|(d, _)| app.services.account_dispatch.is_none() || !crate::community::standalone_command(&d.id))
         .map(|(d, params)| {
             let home = homes.get(&d.id);
             let shown = d.name(lang);
