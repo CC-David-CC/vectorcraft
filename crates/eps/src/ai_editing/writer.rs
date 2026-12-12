@@ -539,7 +539,7 @@ impl<'a> Writer<'a> {
         let mut emptied = HashSet::new();
         for index in lines.split(PAYLOAD).skip(1).step_by(2) {
             if let Some((i, p)) = index.parse::<usize>().ok().and_then(|i| Some((i, self.payloads.get_mut(i)?))) {
-                *p = Vec::new();
+                drop(std::mem::take(p));
                 emptied.insert(i);
             }
         }

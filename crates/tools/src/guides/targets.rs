@@ -1791,7 +1791,7 @@ fn spacing_factor(bx: &OrientedBox, edges: Option<(Rect, bool)>, out: Affine, is
         len
     };
     let grown = scaled + new_len - len;
-    (len > 1e-9 && new_len > 1e-9 && scaled > 1e-9 && grown > 1e-9).then(|| grown / scaled)
+    if len > 1e-9 && new_len > 1e-9 && scaled > 1e-9 && grown > 1e-9 { Some(grown / scaled) } else { None }
 }
 
 /// The box whose edges line up ([`Targets::snap_scale_edges`]), on the page, after the scale `out`

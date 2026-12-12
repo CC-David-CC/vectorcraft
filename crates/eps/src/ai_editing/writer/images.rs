@@ -524,7 +524,7 @@ impl Writer<'_> {
         let tail = self.body.split_off(w.at.end);
         self.body.truncate(w.at.start);
         if let Some(p) = self.payloads.get_mut(w.payload) {
-            *p = Vec::new();
+            drop(std::mem::take(p));
         }
         self.raster(&w.samples.0, w.xf);
         self.body.push_str(&tail);

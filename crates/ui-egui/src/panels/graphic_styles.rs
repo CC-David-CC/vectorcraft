@@ -1749,7 +1749,7 @@ mod tests {
         app.run("graphicStyle.new", json!({"name": "Style B"})).unwrap();
         select(&mut app, vec!["Style A".into(), "Style B".into()]);
         context_command(&mut app, "Style A", "duplicate");
-        assert!(names(&app).contains(&"Style A copy".to_string()) && names(&app).contains(&"Style B copy".to_string()));
+        assert!(names(&app).iter().any(|value| value.as_str() == "Style A copy") && names(&app).iter().any(|value| value.as_str() == "Style B copy"));
         context_command(&mut app, "Style A", "options");
         assert!(open_dialog(&app, graphic_style_options::KIND).is_some());
     }

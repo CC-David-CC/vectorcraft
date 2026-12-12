@@ -1331,13 +1331,16 @@ fn sub_folders_and_single_file_pdfs() {
         files_under(&dir)
     };
     let by_scale = files(&mut app, &[("subfolders", json!(true)), ("subfolderBy", json!("scale"))]);
-    assert!(by_scale.contains(&"1x/Artboard-1.png".to_string()) && by_scale.contains(&"2x/Artboard-1@2x.png".to_string()), "{by_scale:?}");
+    assert!(
+        by_scale.iter().any(|value| value.as_str() == "1x/Artboard-1.png") && by_scale.iter().any(|value| value.as_str() == "2x/Artboard-1@2x.png"),
+        "{by_scale:?}"
+    );
     let by_format = files(&mut app, &[("subfolders", json!(true)), ("subfolderBy", json!("format")), ("pdfs", json!("single"))]);
     let pdf = format!("pdf/{title}.pdf");
     assert_eq!(by_format, [pdf.as_str(), "png/Artboard-1.png", "png/Artboard-1@2x.png", "png/Artboard-2.png", "png/Artboard-2@2x.png"]);
     let flat = files(&mut app, &[("subfolders", json!(false)), ("pdfs", json!("multiple"))]);
     assert_eq!(flat.len(), 6);
-    assert!(flat.contains(&"Artboard-2.pdf".to_string()), "{flat:?}");
+    assert!(flat.iter().any(|value| value.as_str() == "Artboard-2.pdf"), "{flat:?}");
     // The status line counts the files Single file writes.
     open(&mut app);
     for (k, v) in [("select", json!("range")), ("range", json!("1-2")), ("formats", rows.clone()), ("pdfs", json!("single"))] {

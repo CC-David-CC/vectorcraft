@@ -696,11 +696,20 @@ mod tests {
         };
         let (mut app, _) = app_with_rect();
         let before = labels(&app);
-        assert!(before.contains(&"Make with Warp…".to_string()) && !before.contains(&"Reset with Warp…".to_string()), "{before:?}");
+        assert!(
+            before.iter().any(|value| value.as_str() == "Make with Warp…") && !before.iter().any(|value| value.as_str() == "Reset with Warp…"),
+            "{before:?}"
+        );
         app.run(MAKE_MESH, json!({})).unwrap();
         let after = labels(&app);
-        assert!(after.contains(&"Reset with Warp…".to_string()) && after.contains(&"Reset with Mesh…".to_string()), "{after:?}");
-        assert!(!after.contains(&"Make with Warp…".to_string()) && !after.contains(&"Make with Mesh…".to_string()), "{after:?}");
+        assert!(
+            after.iter().any(|value| value.as_str() == "Reset with Warp…") && after.iter().any(|value| value.as_str() == "Reset with Mesh…"),
+            "{after:?}"
+        );
+        assert!(
+            !after.iter().any(|value| value.as_str() == "Make with Warp…") && !after.iter().any(|value| value.as_str() == "Make with Mesh…"),
+            "{after:?}"
+        );
         assert!(app.run("ui.menuDialog", json!({"command": RESET_WARP})).is_ok());
         app.run("select.none", json!({})).unwrap();
         assert!(app.run("ui.menuDialog", json!({"command": RESET_WARP})).is_err(), "nothing to reset");

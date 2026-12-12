@@ -908,7 +908,7 @@ fn a_brushs_menu_acts_on_it_or_on_the_selection_it_is_in() {
     assert_eq!(rows_of(&t, &["Brush Options…", "Duplicate Brush", "Delete Brush"]), [true, true, true]);
     let duplicate = t.menu_row("Duplicate Brush");
     t.fixture.click(&duplicate);
-    assert!(names(&t.app()).contains(&"Charcoal copy".to_string()));
+    assert!(names(&t.app()).iter().any(|value| value.as_str() == "Charcoal copy"));
     t.right_click("Charcoal");
     let options = t.menu_row("Brush Options…");
     t.fixture.click(&options);
@@ -926,7 +926,10 @@ fn a_brushs_menu_acts_on_it_or_on_the_selection_it_is_in() {
     let duplicate = t.menu_row("Duplicate Brushes");
     t.fixture.click(&duplicate);
     let all = names(&t.app());
-    assert!(all.contains(&"Charcoal copy 2".to_string()) && all.contains(&"Tapered Stroke copy".to_string()), "{all:?}");
+    assert!(
+        all.iter().any(|value| value.as_str() == "Charcoal copy 2") && all.iter().any(|value| value.as_str() == "Tapered Stroke copy"),
+        "{all:?}"
+    );
 
     // The last brush cannot be deleted.
     let others: Vec<String> = names(&t.app()).into_iter().filter(|n| n != "Charcoal").collect();

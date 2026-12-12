@@ -1302,18 +1302,21 @@ fn plugin_menus_show_the_plugins_names_in_the_ui_language() {
     };
     let de = shown("de");
     for label in ["Aufräumen ›", "Aufräumen", "Wachsen…", "Wackeln…", "Zeichner…"] {
-        assert!(de.contains(&label.to_string()), "{label} in German: {de:?}");
+        assert!(de.iter().any(|value| value.as_str() == label), "{label} in German: {de:?}");
     }
     // Other tests' plug-ins may be installed meanwhile: only this test's names are checked.
     for label in ["Tidy Paths ›", "Tidy Paths", "Grow…", "Wobble…", "Plotter…"] {
-        assert!(!de.contains(&label.to_string()), "{label} in German: {de:?}");
+        assert!(!de.iter().any(|value| value.as_str() == label), "{label} in German: {de:?}");
     }
     let pt_br = shown("pt-br");
-    assert!(pt_br.contains(&"Arrumar ›".to_string()) && pt_br.contains(&"Grow…".to_string()), "pt, then the manifest: {pt_br:?}");
+    assert!(
+        pt_br.iter().any(|value| value.as_str() == "Arrumar ›") && pt_br.iter().any(|value| value.as_str() == "Grow…"),
+        "pt, then the manifest: {pt_br:?}"
+    );
     for lang in ["en", "fr"] {
         let other = shown(lang);
         for label in ["Tidy Paths ›", "Grow…", "Wobble…", "Plotter…"] {
-            assert!(other.contains(&label.to_string()), "{label} in {lang}: {other:?}");
+            assert!(other.iter().any(|value| value.as_str() == label), "{label} in {lang}: {other:?}");
         }
     }
     // A German item is still the plug-in's own name, not text a catalog translates, and Keyboard
@@ -1435,8 +1438,8 @@ fn plugin_menu_items_escape_bidirectional_characters() {
         app.run("plugin.install", json!({"dataBase64": vectorcraft_format::base64_encode(&module)})).unwrap();
     }
     let labels = [menu_labels(&dialogs::plugin::object_menu()), menu_labels(&dialogs::plugin::open_with_menu())].concat();
-    assert!(labels.contains(&"Flip\\u{202E}txt.exe".to_string()), "{labels:?}");
-    assert!(labels.contains(&"Read\\u{202E}fdp.exe…".to_string()), "{labels:?}");
+    assert!(labels.iter().any(|value| value.as_str() == "Flip\\u{202E}txt.exe"), "{labels:?}");
+    assert!(labels.iter().any(|value| value.as_str() == "Read\\u{202E}fdp.exe…"), "{labels:?}");
     assert!(!labels.iter().any(|l| l.contains('\u{202E}')), "{labels:?}");
     for id in [filter, importer] {
         app.run("plugin.remove", json!({"id": id})).unwrap();

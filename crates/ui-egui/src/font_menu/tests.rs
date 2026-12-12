@@ -250,7 +250,7 @@ fn the_recently_added_filter_drops_families_as_their_30_days_end() {
         (super::recently_added_set(&mut app, clock()).to_vec(), super::recently_added_set(&mut app, clock() + DAY).to_vec())
     });
     assert_eq!(cached, ["Seeded"], "kept before its recheck time");
-    assert!(!later.contains(&"Seeded".to_string()), "read again at its recheck time: {later:?}");
+    assert!(!later.iter().any(|value| value.as_str() == "Seeded"), "read again at its recheck time: {later:?}");
 }
 
 /// When the clock goes back before the time the list was found for (the system clock is set back), the
@@ -263,7 +263,7 @@ fn the_recently_added_filter_finds_its_families_again_when_the_clock_goes_back()
         (super::recently_added_set(&mut app, clock()).to_vec(), super::recently_added_set(&mut app, clock() - DAY).to_vec())
     });
     assert_eq!(cached, ["Seeded"]);
-    assert!(!earlier.contains(&"Seeded".to_string()), "found again a day earlier: {earlier:?}");
+    assert!(!earlier.iter().any(|value| value.as_str() == "Seeded"), "found again a day earlier: {earlier:?}");
 }
 
 /// The size a picker writes becomes Font Preview Size, which sizes every picker's rows, and the host is asked to

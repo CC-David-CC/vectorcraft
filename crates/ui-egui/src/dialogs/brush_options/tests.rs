@@ -863,10 +863,10 @@ fn pattern_tile_menus_use_document_patterns_and_side_none_keeps_dialog_open() {
     assert_eq!(brush_art_options::pattern_names(&d), vec!["Wide".to_string()]);
     for corner in [false, true] {
         let ids: Vec<_> = brush_art_options::tile_choices(&d, corner).into_iter().map(|(id, _)| id).collect();
-        assert!(ids.contains(&"pattern:Wide".to_string()));
+        assert!(ids.iter().any(|value| value.as_str() == "pattern:Wide"));
         if corner {
             for auto in ["autoCentered", "autoBetween", "autoSliced", "autoOverlap"] {
-                assert!(ids.contains(&auto.to_string()));
+                assert!(ids.iter().any(|value| value.as_str() == auto));
             }
         } else {
             assert_eq!(ids.first().map(String::as_str), Some("none"));

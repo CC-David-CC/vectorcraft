@@ -871,7 +871,7 @@ fn reordering_moves_into_groups_as_one_undo_step_each() {
     // Several rows move together, in panel order; a gradient can't join a group.
     reorder_before(&mut app, &["Orange", "Lime", "Sunset"], "Bright Red");
     assert_eq!(names_of(&app, Some("Brights"))[..3], ["Orange", "Lime", "Bright Red"]);
-    assert!(names_of(&app, None).contains(&"Sunset".to_string()));
+    assert!(names_of(&app, None).iter().any(|value| value.as_str() == "Sunset"));
 }
 
 /// Swatches and colour groups released on the footer buttons: New Swatch duplicates the swatches among

@@ -562,7 +562,7 @@ mod tests {
         assert!(text.contains("Color Mode") && text.contains("Artboard 1"), "{text}");
         let ids: Vec<String> = menu_rows(&app).iter().filter_map(|r| if let PanelRow::Command(c) = r { Some(c.id.clone()) } else { None }).collect();
         assert_eq!(ids.iter().filter(|i| *i == "ui.docInfo.category").count(), CATEGORIES.len() + 1, "all categories and one row per section");
-        assert!(ids.contains(&"docInfo.save".to_string()), "{ids:?}");
+        assert!(ids.iter().any(|value| value.as_str() == "docInfo.save"), "{ids:?}");
         // Gradient Objects lists the objects painted with a gradient by name.
         let r = app.session.execute("shape.rectangle", &json!({"x": 10, "y": 10, "width": 30, "height": 20})).unwrap()["id"].clone();
         let ramp = json!({"kind": "radial", "stops": [{"offset": 0, "color": "#000"}, {"offset": 1, "color": "#fff"}]});

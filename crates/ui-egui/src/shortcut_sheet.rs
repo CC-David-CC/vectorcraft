@@ -475,7 +475,7 @@ mod tests {
         }
         assert_eq!(t.iter().filter(|s| *s == "Many").count(), 1);
         assert!(t.iter().filter(|s| *s == "Edit").count() >= 3, "{t:?}");
-        assert!(t.contains(&"After".to_string()));
+        assert!(t.iter().any(|value| value.as_str() == "After"));
     }
 
     /// The sheet's font has the macOS modifier symbols the key names use, and the ellipsis.

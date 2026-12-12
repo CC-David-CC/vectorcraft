@@ -566,7 +566,10 @@ fn freeform_default_takes_the_picked_color() {
         let Some(Paint::Gradient(g)) = drawn else { panic!("expected a gradient, got {drawn:?}") };
         assert_eq!(g.gradient.kind, vectorcraft_color::GradientKind::Freeform);
         let hexes: Vec<_> = crate::panels::gradient::shown_points(&g).points.iter().map(|p| p.color.to_hex()).collect();
-        assert!(hexes.contains(&"#123456".to_string()) && !hexes.contains(&"#ffffff".to_string()), "drawn with {hexes:?}");
+        assert!(
+            hexes.iter().any(|value| value.as_str() == "#123456") && !hexes.iter().any(|value| value.as_str() == "#ffffff"),
+            "drawn with {hexes:?}"
+        );
     }
 }
 

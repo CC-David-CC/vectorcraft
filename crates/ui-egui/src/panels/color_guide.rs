@@ -1755,7 +1755,7 @@ mod tests {
         let ctx = crate::testing::ui_context();
         app.run("paint.setFill", json!({"color": "#3a7bd5"})).unwrap();
         frame(&mut app, &ctx);
-        assert!(shown(&mut app).contains(&"#3a7bd5".to_string()), "no limit: the base itself");
+        assert!(shown(&mut app).iter().any(|value| value.as_str() == "#3a7bd5"), "no limit: the base itself");
         let r = app.run("ui.colorGuideLimit", json!({"library": "Earth Tones"})).unwrap();
         assert_eq!((r["limitTo"].as_str(), r["name"].as_str()), (Some("earth-tones"), Some("Earth Tones")));
         frame(&mut app, &ctx);
@@ -1764,7 +1764,7 @@ mod tests {
         // The document's swatches: the kept palette follows a new swatch.
         app.run("ui.colorGuideLimit", json!({"library": "document"})).unwrap();
         frame(&mut app, &ctx);
-        assert!(!shown(&mut app).contains(&"#3a7bd4".to_string()));
+        assert!(!shown(&mut app).iter().any(|value| value.as_str() == "#3a7bd4"));
         app.run("swatch.new", json!({"colors": ["#3a7bd4"]})).unwrap();
         frame(&mut app, &ctx);
         let doc: Vec<String> = app.session.doc().unwrap().doc.swatches_iter().filter_map(|w| w.paint.color()).map(|c| c.to_hex()).collect();
@@ -1778,7 +1778,7 @@ mod tests {
         assert!(app.run("ui.colorGuideLimit", json!({"library": "nope"})).is_err());
         assert_eq!(app.ui.color_guide_limit, "document");
         assert_eq!(app.run("ui.colorGuideLimit", json!({"library": ""})).unwrap()["name"], Value::Null);
-        assert!(shown(&mut app).contains(&"#3a7bd5".to_string()));
+        assert!(shown(&mut app).iter().any(|value| value.as_str() == "#3a7bd5"));
     }
 
     #[test]

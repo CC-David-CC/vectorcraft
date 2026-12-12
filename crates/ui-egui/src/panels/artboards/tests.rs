@@ -121,7 +121,7 @@ fn list_events_and_menu_rows_reach_their_commands() {
     apply(&mut app, vec![PageListEvent::new_row(None, false)]);
     assert_eq!((board_names(&app).len(), selected(&app, 4)), (4, 3));
     apply(&mut app, vec![PageListEvent::new_row(Some(0), false)]);
-    assert!(board_names(&app).contains(&"Artboard 1 copy".to_string()));
+    assert!(board_names(&app).iter().any(|value| value.as_str() == "Artboard 1 copy"));
     apply(&mut app, vec![PageListEvent::new_row(None, true)]);
     assert_eq!(board_names(&app).len(), 5, "no artboard is added before OK");
     assert!(is_open::<ArtboardOptionsDialog>(&app));

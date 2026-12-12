@@ -831,8 +831,7 @@ fn info_readout_copy_requires_the_press_and_release_inside_its_bounds() {
         let sets = a.app.ui.status_sets;
         let mut events = vec![Event::PointerMoved(outside), button(outside, true)];
         if !same_frame {
-            assert!(copies(&a.frame(events)).is_empty());
-            events = Vec::new();
+            assert!(copies(&a.frame(std::mem::take(&mut events))).is_empty());
         }
         events.extend([Event::PointerMoved(inside), button(inside, false)]);
         let release = a.frame(events);

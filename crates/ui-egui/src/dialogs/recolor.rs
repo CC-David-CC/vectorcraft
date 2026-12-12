@@ -780,7 +780,7 @@ fn group_action(app: &mut VectorcraftApp, d: &mut Fields, action: &Value) -> Res
             if d.bool("__art") && found.iter().any(Option::is_some) {
                 let added = rs.iter().filter(|r| no_current(r) && is_added(r) && !excluded(r) && !r["to"].is_null());
                 let mut saved_links = vec![];
-                colors = vec![];
+                colors.clear();
                 for (k, f) in own.iter().zip(&found) {
                     let c = match f {
                         Some((_, r)) if !excluded(r) => saved_color(app, d, r).unwrap_or_else(|| k.clone()),
@@ -6258,7 +6258,7 @@ mod tests {
         rc.frame();
         // The rows took the group's colors in their order, so one of the swatches is now green.
         let saved = group_hex(&rc.app(), "Linked").unwrap();
-        assert!(saved.len() == 2 && saved.contains(&"#008000".to_string()), "{saved:?}");
+        assert!(saved.len() == 2 && saved.iter().any(|value| value.as_str() == "#008000"), "{saved:?}");
         let mut want = saved.clone();
         want.sort();
         assert_eq!(fill_hex(&rc, red), "#008000", "the red square keeps the new color its row gave it");
@@ -6441,7 +6441,7 @@ mod tests {
         assert_eq!(fill_hex(&rc, ids[0]), "#008000", "the save recolored the linked art");
         assert_eq!(fill_hex(&rc, ids[2]), "#00ff00", "art linked to the removed swatch keeps its color");
         let group = group_hex(&rc.app(), "Linked").unwrap();
-        assert!(group.contains(&"#ffff00".to_string()) && !group.contains(&"#00ff00".to_string()), "{group:?}");
+        assert!(group.iter().any(|value| value.as_str() == "#ffff00") && !group.iter().any(|value| value.as_str() == "#00ff00"), "{group:?}");
         let mut d = rc.fields();
         let mut rs = super::rows(&d);
         assert!(rs.iter().all(|r| !is_added(r)), "{rs:?}");
@@ -6451,7 +6451,7 @@ mod tests {
         d.fields.insert("rows".into(), Value::Array(rs));
         let colors = sent_by(&rc.app(), &d);
         assert_eq!(colors.iter().filter(|c| *c == "#ffff00").count(), 1, "OK after a further edit keeps the added color once: {colors:?}");
-        assert!(!colors.contains(&"#00ff00".to_string()), "nor brings the removed color back: {colors:?}");
+        assert!(!colors.iter().any(|value| value.as_str() == "#00ff00"), "nor brings the removed color back: {colors:?}");
     }
 
     /// Save Changes where the rows list their current colors as "#rrggbb": a row matches the swatch
@@ -6646,7 +6646,7 @@ mod tests {
         rc.frame();
         rc.act("save").unwrap();
         let saved = group_hex(&rc.app(), "Plain").unwrap();
-        assert!(!saved.contains(&"#ff0000".to_string()), "the save darkened the group: {saved:?}");
+        assert!(!saved.iter().any(|value| value.as_str() == "#ff0000"), "the save darkened the group: {saved:?}");
         rc.frame();
         assert_eq!(adjust_values(&rc.fields()), [0.0; 4]);
         rc.set("groupName", json!("Dark")).unwrap();
@@ -6667,7 +6667,7 @@ mod tests {
         rc.frame();
         rc.act("save").unwrap();
         let saved = group_hex(&rc.app(), "Plain").unwrap();
-        assert!(!saved.contains(&"#ff0000".to_string()), "the save darkened the group: {saved:?}");
+        assert!(!saved.iter().any(|value| value.as_str() == "#ff0000"), "the save darkened the group: {saved:?}");
         rc.confirm().unwrap();
         assert_eq!(group_hex(&rc.app(), "Plain").unwrap(), saved, "OK does not darken the group again");
     }

@@ -43,7 +43,7 @@ fn the_canvas_numbers_the_print_tiles_of_print_preview() {
     app.run("view.printTiling", json!({})).unwrap();
     app.run("print.tiling.set", json!({"origin": [10, 10]})).unwrap();
     app.select_tool("printTiling");
-    assert!(tile_numbers(&mut app, &ctx).contains(&"1".to_string()));
+    assert!(tile_numbers(&mut app, &ctx).iter().any(|value| value.as_str() == "1"));
     app.run("tool.options", json!({"tool": "printTiling"})).unwrap();
     assert_eq!(app.session.execute("print.setup", &json!({})).unwrap()["settings"]["tileOrigin"]["placed"], false);
 }

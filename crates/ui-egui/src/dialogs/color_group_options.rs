@@ -158,14 +158,14 @@ mod tests {
         }
         app.dialogs().unwrap().with(|h| h.cancel_by_id(&ctx, dialog_id(KIND)));
         crate::dialogs::host::pump(&mut app, &ctx);
-        assert!(groups(&app).contains(&"Brights".to_string()), "Cancel keeps the name");
+        assert!(groups(&app).iter().any(|value| value.as_str() == "Brights"), "Cancel keeps the name");
         assert_eq!(undo_len(&app), undo);
         app.run("ui.colorGroupOptions", json!({"group": "Brights"})).unwrap();
         ok(&mut app, &ctx, "Brights");
         assert_eq!(undo_len(&app), undo, "the same name records no undo step");
         app.run("ui.colorGroupOptions", json!({"group": "Brights"})).unwrap();
         ok(&mut app, &ctx, "Vivid");
-        assert!(groups(&app).contains(&"Vivid".to_string()));
+        assert!(groups(&app).iter().any(|value| value.as_str() == "Vivid"));
         assert_eq!(undo_len(&app), undo + 1);
         assert!(app.run("ui.colorGroupOptions", json!({"group": "Brights"})).is_err());
         assert!(app.run("ui.colorGroupOptions", json!({"group": "White"})).is_err(), "a swatch is not a group");
@@ -183,21 +183,21 @@ mod tests {
         app.run("ui.colorGroupOptions", json!({"group": "Brights"})).unwrap();
         app.run("document.activate", json!({"index": 1})).unwrap();
         ok(&mut app, &ctx, "Vivid");
-        assert!(groups(&app).contains(&"Brights".to_string()), "the document made active keeps its group");
+        assert!(groups(&app).iter().any(|value| value.as_str() == "Brights"), "the document made active keeps its group");
         app.run("document.activate", json!({"index": 0})).unwrap();
-        assert!(groups(&app).contains(&"Brights".to_string()), "the group it opened on keeps its name");
+        assert!(groups(&app).iter().any(|value| value.as_str() == "Brights"), "the group it opened on keeps its name");
         // Its group ungrouped, and another group renamed to its name.
         app.run("ui.colorGroupOptions", json!({"group": "Brights"})).unwrap();
         app.run("swatch.ungroup", json!({"name": "Brights"})).unwrap();
         app.run("swatch.renameGroup", json!({"group": "Grays", "name": "Brights"})).unwrap();
         ok(&mut app, &ctx, "Vivid");
-        assert!(groups(&app).contains(&"Brights".to_string()) && !groups(&app).contains(&"Vivid".to_string()));
+        assert!(groups(&app).iter().any(|value| value.as_str() == "Brights") && !groups(&app).iter().any(|value| value.as_str() == "Vivid"));
         // Its group moved to another place in the list.
         app.run("swatch.newGroup", json!({"name": "Extra", "swatches": ["White"]})).unwrap();
         let first = groups(&app)[0].clone();
         app.run("ui.colorGroupOptions", json!({"group": first})).unwrap();
         app.run("swatch.move", json!({"names": [first]})).unwrap();
         ok(&mut app, &ctx, "Vivid");
-        assert!(groups(&app).contains(&first) && !groups(&app).contains(&"Vivid".to_string()));
+        assert!(groups(&app).contains(&first) && !groups(&app).iter().any(|value| value.as_str() == "Vivid"));
     }
 }

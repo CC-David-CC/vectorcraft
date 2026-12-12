@@ -248,7 +248,7 @@ fn rows() -> Vec<Row> {
                         _ => None,
                     })
                     .collect();
-                assert!(texts.contains(&"JetBrains Mono\nSample".to_string()), "{texts:?}");
+                assert!(texts.iter().any(|value| value.as_str() == "JetBrains Mono\nSample"), "{texts:?}");
             },
         },
         Row {

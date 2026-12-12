@@ -145,7 +145,7 @@ fn new_symbols_from_layers_and_convert_layers_to_symbols() {
     let before = symbols(&app).len();
     click(&mut app, "New Symbols from Layers");
     assert_eq!(symbols(&app).len(), before + 2);
-    assert!(symbols(&app).contains(&"Badges".to_string()));
+    assert!(symbols(&app).iter().any(|value| value.as_str() == "Badges"));
     app.run("edit.undo", json!({})).unwrap();
     click(&mut app, "Convert Layers to Symbols");
     let doc = &app.session.doc().unwrap().doc;

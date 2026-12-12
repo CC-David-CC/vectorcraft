@@ -384,7 +384,7 @@ fn panel_commands_give_the_placement_the_old_tests_checked() {
             let layout = h.layout();
             let window = window_of(&layout, "swatches");
             for panel in ["color", "gradient", "stroke"] {
-                assert!(window.contains(&panel.to_string()), "{panel} in the window: {window:?}");
+                assert!(window.iter().any(|value| value.as_str() == panel), "{panel} in the window: {window:?}");
             }
             assert_eq!(group_of(&layout, &"color".into()), vec!["color".to_string()], "a group of its own below");
             assert_eq!(group_of(&layout, &"gradient".into()), vec!["gradient".to_string()]);
@@ -427,7 +427,7 @@ fn panel_commands_give_the_placement_the_old_tests_checked() {
             h.app.run("window.panel.dock", json!({"panel": "layers", "icon": true})).unwrap();
             let layout = h.layout();
             assert!(in_iconic_column(&layout, "layers"));
-            assert!(!main_panels(&layout).contains(&"layers".to_string()));
+            assert!(!main_panels(&layout).iter().any(|value| value.as_str() == "layers"));
             assert_eq!(group_of(&layout, &"layers".into()), vec!["layers".to_string()], "a row of its own");
         }),
         ("a docked column moves to a later place and back", |h| {
@@ -457,7 +457,7 @@ fn panel_commands_give_the_placement_the_old_tests_checked() {
             h.set_layout(layout);
             h.app.run("window.panel.dock", json!({"panel": "layers", "icon": true})).unwrap();
             let columns = column_panels(&h.layout());
-            assert!(columns[2].contains(&"layers".to_string()), "{columns:?}");
+            assert!(columns[2].iter().any(|value| value.as_str() == "layers"), "{columns:?}");
             h.app.run("window.panel.dock", json!({"panel": "swatches", "column": 1})).unwrap();
             let columns = column_panels(&h.layout());
             assert_eq!(columns[..2], [vec!["properties".to_string()], vec!["libraries".to_string()]]);
@@ -474,7 +474,7 @@ fn panel_commands_give_the_placement_the_old_tests_checked() {
             h.app.run("window.panel.dock", json!({"panel": "properties", "icon": true})).unwrap();
             let layout = h.layout();
             assert!(in_iconic_column(&layout, "properties"));
-            assert!(icon_column(end_columns(&layout)).is_none_or(|k| column_panels(&layout)[k].contains(&"properties".to_string())));
+            assert!(icon_column(end_columns(&layout)).is_none_or(|k| column_panels(&layout)[k].iter().any(|value| value.as_str() == "properties")));
         }),
         ("F7 hides and restores the expanded Layers tab", |h| {
             h.f7();
@@ -489,7 +489,12 @@ fn panel_commands_give_the_placement_the_old_tests_checked() {
             h.app.run("window.panel.collapse", json!({"panel": "layers", "collapsed": true})).unwrap();
             let group_minimized = |h: &Harness| {
                 let layout = h.layout();
-                dock_columns(&layout).iter().flat_map(|c| &c.groups).find(|g| g.panels.contains(&"layers".to_string())).unwrap().minimized
+                dock_columns(&layout)
+                    .iter()
+                    .flat_map(|c| &c.groups)
+                    .find(|g| g.panels.iter().any(|value| value.as_str() == "layers"))
+                    .unwrap()
+                    .minimized
             };
             assert!(group_minimized(h));
             h.f7();
@@ -703,8 +708,8 @@ fn window_panels_peek_rejects_what_it_cannot_show_and_changes_nothing() {
 fn edge_panels_are_the_docked_panels_on_each_side_of_the_canvas() {
     let layout = default_workspace(&[]).layout().clone();
     let right = peek::edge_panels(&layout, peek::Edge::Right);
-    assert!(right.contains(&"properties".to_string()) && right.contains(&"swatches".to_string()));
-    assert!(!right.contains(&CANVAS.to_string()));
+    assert!(right.iter().any(|value| value.as_str() == "properties") && right.iter().any(|value| value.as_str() == "swatches"));
+    assert!(!right.iter().any(|value| value.as_str() == CANVAS));
     assert!(peek::edge_panels(&layout, peek::Edge::Left).is_empty());
     let mirrored = Layout::new(
         Some(Node::split(Axis::X, SplitSize::FixedFirst(310.0), Node::tabs(vec!["layers".to_string()], 0), Node::tabs(vec![CANVAS.to_string()], 0))),
@@ -786,8 +791,14 @@ fn window_menu_panels_without_a_place_open_in_their_icon_group_or_float() {
     h.app.run("window.panel", json!({"panel": "Swatches"})).unwrap();
     let layout = h.layout();
     assert!(in_iconic_column(&layout, "swatches"), "back in the icon column");
-    let group = dock_columns(&layout).iter().flat_map(|c| &c.groups).find(|g| g.panels.contains(&"swatches".to_string())).unwrap().panels.clone();
-    assert!(group.contains(&"brushes".to_string()), "with its icon group: {group:?}");
+    let group = dock_columns(&layout)
+        .iter()
+        .flat_map(|c| &c.groups)
+        .find(|g| g.panels.iter().any(|value| value.as_str() == "swatches"))
+        .unwrap()
+        .panels
+        .clone();
+    assert!(group.iter().any(|value| value.as_str() == "brushes"), "with its icon group: {group:?}");
     assert_eq!(h.app.ui.open_panel.as_deref(), Some("swatches"), "its flyout opens");
     // A panel of no icon group floats.
     h.app.run("window.panel", json!({"panel": "openType"})).unwrap();
