@@ -22,6 +22,7 @@ use vectorcraft_ui_egui::print::{PrintJob, PrintService, Printer};
 use vectorcraft_ui_egui::{Services, VectorcraftApp};
 use wasm_bindgen::JsCast as _;
 
+use crate::account::Account;
 use crate::file_drops::{DragPosition, DropBatch, FileDrops};
 use crate::locks::WebLocks;
 use crate::pencil::SharedPointers;
@@ -64,6 +65,8 @@ const MAX_RESTARTS: u32 = 3;
 #[derive(Clone)]
 struct Host {
     runner: eframe::WebRunner,
+    account: Option<Rc<RefCell<Account>>>,
+    account_reads: Rc<Cell<usize>>,
     inbox: OpenInboxes,
     place_inbox: PlaceInbox,
     drag: DragPos,
@@ -84,6 +87,14 @@ struct Host {
     bridge: Option<crate::host::Bridge>,
 }
 
+impl Host {
+    fn account_input_pending(&self) -> bool {
+        self.account_reads.get() != 0
+            || self.pasted.borrow().flavour.is_some()
+            || !self.place_inbox.lock().unwrap_or_else(|error| error.into_inner()).is_empty()
+    }
+}
+
 pub fn start() {
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
     let Some(canvas) = element(CANVAS_ID).and_then(|e| e.dyn_into::<web_sys::HtmlCanvasElement>().ok()) else {
@@ -92,16 +103,31 @@ pub fn start() {
     };
     detect_language();
     wasm_bindgen_futures::spawn_local(async move {
+        let params = web_sys::UrlSearchParams::new_with_str(&query()).ok();
+        let account = if params.as_ref().and_then(|params| params.get("host")).as_deref() == Some("webos-account") {
+            let profile = params.as_ref().and_then(|params| params.get("profile")).unwrap_or_default();
+            match Account::connect(&profile) {
+                Ok(account) => Some(Rc::new(RefCell::new(account))),
+                Err(error) => {
+                    notice(&[&error]);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         // Before the first frame, which looks for copies a crash left behind.
-        let locks = WebLocks::start(RECOVERY_PREFIX).await;
+        let locks = if account.is_none() { WebLocks::start(RECOVERY_PREFIX).await } else { None };
         // Fallback fonts the first frame needs (Noto Sans Arabic), fetched while the loading text
         // shows; the rest load in the background once the app runs.
         crate::fonts::load_startup_fonts().await;
         let inbox = OpenInboxes::default();
         // Files from the hosting page open as the page script's do (`crate::host`).
-        let bridge = crate::host::Bridge::connect(&canvas, inbox.page.clone());
+        let bridge = if account.is_none() { crate::host::Bridge::connect(&canvas, inbox.page.clone()) } else { None };
         let host = Host {
             runner: eframe::WebRunner::new(),
+            account,
+            account_reads: Rc::default(),
             inbox,
             place_inbox: Arc::default(),
             drag: DragPos::default(),
@@ -113,7 +139,7 @@ pub fn start() {
             restarts: 0,
             bridge,
         };
-        track_paste(&host.pasted, &host.reads);
+        track_paste(&host.pasted, &host.reads, host.account.as_ref().map(|_| host.account_reads.clone()));
         crate::keys::keep_app_keys(host.ctx.clone());
         run(host, canvas, None).await;
     });
@@ -137,6 +163,7 @@ async fn run(host: Host, canvas: web_sys::HtmlCanvasElement, moving: Option<Movi
     // The app until the new runner takes it (still here if starting fails before).
     let slot = Rc::new(RefCell::new(moving.map(|m| m.app)));
     let (runner, taken, page) = (host.runner.clone(), slot.clone(), canvas.clone());
+    let account_after_start = host.account.clone();
     let (pointers, pen_canvas) = (host.pointers.clone(), canvas.clone());
     let bridge = host.bridge.clone();
     let result = runner
@@ -155,7 +182,11 @@ async fn run(host: Host, canvas: web_sys::HtmlCanvasElement, moving: Option<Movi
                 }
                 host.pasted.borrow_mut().ctx = Some(ctx.clone());
                 *host.ctx.borrow_mut() = Some(ctx.clone());
-                if let Some(bridge) = &host.bridge {
+                if host.account.is_some() {
+                    // The standalone window state does not belong to an account. Clear it before
+                    // the framework installs its current window and file services in the context.
+                    ctx.memory_mut(|memory| *memory = Default::default());
+                } else if let Some(bridge) = &host.bridge {
                     bridge.set_context(ctx.clone());
                 }
                 // PLAN: assumed `SharedPointers::pen(&self) -> PenSource` (shell-w13's `pencil.rs`), in place of `stylus()`.
@@ -183,12 +214,31 @@ async fn run(host: Host, canvas: web_sys::HtmlCanvasElement, moving: Option<Movi
                     .jobs(Arc::new(InlineJobs))
                     .files(Arc::new(files))
                     .install(ctx);
+                if let Some(account) = &host.account {
+                    services.recovery_store = None;
+                    services.account_dispatch = Some(account.borrow().bind(ctx));
+                    services.inbox = None;
+                    services.page_inbox = None;
+                }
                 let mut app = match taken.borrow_mut().take() {
                     Some(mut app) => {
                         // The old services asked the old context for frames.
                         app.services = services;
                         app.status("The graphics were lost and have been restarted");
-                        crate::api::connect(None, host.inbox.page.clone(), ctx.clone());
+                        if host.account.is_none() {
+                            crate::api::connect(None, host.inbox.page.clone(), ctx.clone());
+                        }
+                        app
+                    }
+                    None if host.account.is_some() => {
+                        let mut session = Session::new();
+                        if let Some(account) = &host.account {
+                            account.borrow().load_prefs(&mut session);
+                        }
+                        let mut app = VectorcraftApp::new(session, services);
+                        if let Some(account) = &host.account {
+                            account.borrow_mut().load_recent(&mut app);
+                        }
                         app
                     }
                     None => {
@@ -218,6 +268,12 @@ async fn run(host: Host, canvas: web_sys::HtmlCanvasElement, moving: Option<Movi
             if let Some(el) = element(LOADING_ID) {
                 el.remove();
             }
+            if kept.is_none()
+                && let Some(account) = account_after_start
+                && let Err(error) = account.borrow().ready()
+            {
+                notice(&[&error]);
+            }
         }
         (Err(e), None) => {
             let error = format!("VectorCraft failed to start: {}", js_err(e));
@@ -236,10 +292,18 @@ async fn run(host: Host, canvas: web_sys::HtmlCanvasElement, moving: Option<Movi
 /// The runner's options: wgpu (WebGPU where available, else WebGL2; `?webgl` forces WebGL2).
 fn web_options() -> eframe::WebOptions {
     let mut options = eframe::WebOptions::default();
-    if query().contains("webgl")
-        && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
-    {
-        create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
+        if query().contains("webgl") {
+            create.instance_descriptor.backends = eframe::wgpu::Backends::GL;
+        }
+        let descriptor = Arc::clone(&create.device_descriptor);
+        create.device_descriptor = Arc::new(move |adapter| {
+            let mut request = descriptor(adapter);
+            // The default egui descriptor asks for 8192. A WebGL2 adapter can support 4096.
+            let supported = adapter.limits().max_texture_dimension_2d;
+            request.required_limits.max_texture_dimension_2d = request.required_limits.max_texture_dimension_2d.min(supported);
+            request
+        });
     }
     options
 }
@@ -293,7 +357,7 @@ fn track_drag(canvas: &web_sys::HtmlCanvasElement, pos: &DragPos) {
 /// text hands the first of its files that is art (a bitmap, SVG, PDF, a metafile) to the next
 /// frame. Text, SVG markup among it, is left to egui. A file is read only when its size fits under
 /// `reads`; rejected files are named together on the status line when the batch finishes.
-fn track_paste(pasted: &Rc<RefCell<Pasted>>, reads: &ReadBudget) {
+fn track_paste(pasted: &Rc<RefCell<Pasted>>, reads: &ReadBudget, account_reads: Option<Rc<Cell<usize>>>) {
     let Some(window) = web_sys::window() else { return };
     let (pasted, reads) = (pasted.clone(), reads.clone());
     let on_paste = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::ClipboardEvent)>::new(move |e: web_sys::ClipboardEvent| {
@@ -307,9 +371,11 @@ fn track_paste(pasted: &Rc<RefCell<Pasted>>, reads: &ReadBudget) {
         e.prevent_default();
         let held = pasted.borrow().ctx.as_ref().map(|c| c.input(|i| i.modifiers)).unwrap_or_default();
         let files: Vec<web_sys::File> = (0..files.length()).filter_map(|i| files.get(i)).collect();
+        let read = account_reads.as_ref().and_then(|count| pasted.borrow().ctx.clone().map(|ctx| AccountRead::start(count.clone(), ctx)));
         let (pasted, reads) = (pasted.clone(), reads.clone());
         wasm_bindgen_futures::spawn_local(async move {
             let mut unread = UnreadFiles::default();
+            let _read = read;
             for file in files {
                 let reserved = match reads.reserve(file.size()) {
                     Ok(reserved) => reserved,
@@ -464,22 +530,46 @@ impl WebShell {
 }
 
 impl eframe::App for WebShell {
+    fn persist_egui_memory(&self) -> bool {
+        self.host.account.is_none()
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(why) = self.loss.take() {
             self.restart(&why);
         }
         let Some(app) = &mut self.app else { return };
+        if let Some(account) = &self.host.account {
+            let mut account = account.borrow_mut();
+            app.account_input_pending(self.host.account_input_pending());
+            account.process(app);
+            if account.paused() {
+                return;
+            }
+        }
         app.tick(ctx);
         embed::logic(ctx, || app.close_decision());
         // A hidden tab runs no UI pass, but its control requests and the host's files still
         // change the documents here.
         if let Some(bridge) = &self.host.bridge {
             bridge.report_dirty(app);
+        } else if let Some(account) = &self.host.account {
+            let mut account = account.borrow_mut();
+            account.save_prefs(app);
+            if let Err(error) = account.publish(app) {
+                log::warn!("Could not report VectorCraft account state: {error}");
+            }
         }
     }
 
     /// Gather browser drops and forward host pointer events before egui runs.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if self.host.account.as_ref().is_some_and(|account| account.borrow().paused()) {
+            self.host.pointers.borrow_mut().take();
+            raw.events.clear();
+            raw.dropped_files.clear();
+            return;
+        }
         self.dropped.capture(raw);
         raw.events.extend(self.host.pointers.borrow_mut().take());
         if let Some(app) = &mut self.app {
@@ -491,6 +581,9 @@ impl eframe::App for WebShell {
     /// Read host paste and drop input once in the UI phase, hand files to the app's drop targets, run
     /// the app UI, then poll control replies.
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.host.account.as_ref().is_some_and(|account| account.borrow().paused()) {
+            return;
+        }
         let ctx = ui.ctx().clone();
         if let Some(app) = &mut self.app {
             // Deliver host input in a visible UI pass. Hidden tabs only run `logic`.
@@ -515,8 +608,14 @@ impl eframe::App for WebShell {
                         }
                     };
                     let target = app.drop_target(&name, app.drop_spot(pos), shift);
+                    if self.host.account.is_some() && matches!(target, DropTarget::Open) {
+                        app.status("Use account Files to open a project in its own window.");
+                        continue;
+                    }
                     let (inbox, place_inbox, repaint) = (self.host.inbox.dropped.clone(), self.host.place_inbox.clone(), ctx.clone());
+                    let read = self.host.account.as_ref().map(|_| AccountRead::start(self.host.account_reads.clone(), ctx.clone()));
                     wasm_bindgen_futures::spawn_local(async move {
+                        let _read = read;
                         let read = f.bytes_async().await;
                         drop(reserved);
                         match read {
@@ -541,8 +640,33 @@ impl eframe::App for WebShell {
             // The hosting page hears when unsaved changes appear or go away.
             if let Some(bridge) = &self.host.bridge {
                 bridge.report_dirty(app);
+            } else if let Some(account) = &self.host.account {
+                app.account_input_pending(self.host.account_input_pending());
+                if let Err(error) = account.borrow_mut().publish(app) {
+                    log::warn!("Could not report VectorCraft account state: {error}");
+                }
             }
         }
+    }
+}
+
+/// Keeps an account window busy while its accepted file input is still being read.
+struct AccountRead {
+    count: Rc<Cell<usize>>,
+    ctx: egui::Context,
+}
+
+impl AccountRead {
+    fn start(count: Rc<Cell<usize>>, ctx: egui::Context) -> Self {
+        count.set(count.get().saturating_add(1));
+        Self { count, ctx }
+    }
+}
+
+impl Drop for AccountRead {
+    fn drop(&mut self) {
+        self.count.set(self.count.get().saturating_sub(1));
+        self.ctx.request_repaint();
     }
 }
 
@@ -575,11 +699,11 @@ struct BrowserStore {
 
 const RECOVERY_PREFIX: &str = "vectorcraft-recovery/";
 
-fn js_err(e: wasm_bindgen::JsValue) -> String {
+pub(crate) fn js_err(e: wasm_bindgen::JsValue) -> String {
     format!("{e:?}")
 }
 
-fn local_storage() -> Result<web_sys::Storage, String> {
+pub(crate) fn local_storage() -> Result<web_sys::Storage, String> {
     web_sys::window().ok_or("no window")?.local_storage().map_err(js_err)?.ok_or_else(|| "browser storage is turned off".into())
 }
 

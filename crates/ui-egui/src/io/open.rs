@@ -464,6 +464,9 @@ fn open_dialog_folder(app: &VectorcraftApp) -> Option<String> {
 
 /// File → Open…: `{pending: "fileDialog"}` while its picker is open.
 pub fn open_dialog(app: &mut VectorcraftApp) -> Result<Value, String> {
+    if app.services.account_dispatch.is_some() {
+        return app.open_account_picker(None).map(|()| Value::Null);
+    }
     // The picker lists the extensions of the importer plug-ins the launch is still loading too.
     app.session.finish_plugin_loads();
     let request = open_request("document", open_dialog_folder(app), fileio::open_filters());
@@ -628,6 +631,9 @@ pub fn open_bytes_reporting(app: &mut VectorcraftApp, name: &str, bytes: &[u8]) 
 /// `{background: true, status}`, and the document opens in its tab (or the failure is reported)
 /// once it is ready.
 pub fn open_reporting(app: &mut VectorcraftApp, path: &str) -> Result<Value, String> {
+    if app.services.account_dispatch.is_some() {
+        return app.open_account_picker(Some(path)).map(|()| Value::Null);
+    }
     let r = open_file(app, path, crate::opening::available());
     if let Err(e) = &r {
         report_open_error(app, &fileio::file_name(path), e);

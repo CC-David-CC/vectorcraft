@@ -52,6 +52,8 @@ pub type OpenInFn = Box<dyn FnMut(&str) -> Result<bool, String>>;
 /// color picker are the framework host's.
 #[derive(Default)]
 pub struct Services {
+    /// In an account window, route document intents to Desktop and its Storage capability.
+    pub account_dispatch: Option<crate::account_host::AccountDispatch>,
     /// The system clipboard (desktop). Without it (tests, the web before its host sets one) copies
     /// stay inside the app.
     pub clipboard: Option<Box<dyn ClipboardBackend>>,

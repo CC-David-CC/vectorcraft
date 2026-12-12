@@ -76,6 +76,10 @@ pub fn finish_pending(app: &mut VectorcraftApp) {
 /// File → Close (or a tab's ×) for document `i`.
 pub fn close(app: &mut VectorcraftApp, i: usize) -> Result<Value, String> {
     refuse_while_picking(app)?;
+    if app.services.account_dispatch.is_some() {
+        app.session.documents().get(i).ok_or("no such document")?;
+        return app.account_intent(crate::account_host::AccountIntent::Close).map(|()| Value::Null);
+    }
     finish_pending(app);
     let dirty = app.session.documents().get(i).ok_or("no such document")?.is_dirty();
     if dirty { ask(app, i, Then::Close) } else { close_now(app, i, None) }

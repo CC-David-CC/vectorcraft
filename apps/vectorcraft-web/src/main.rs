@@ -6,8 +6,9 @@
 //!
 //! Differences from the desktop app:
 //! - no TCP control server (browsers can't listen on sockets);
-//! - File → Open uses the browser file picker, through the host's file service (`BrowserFiles`);
-//! - Save / Export trigger a browser download, or go to the page hosting the app (`host`);
+//! - standalone File → Open uses the host's browser file service (`BrowserFiles`);
+//! - standalone Save and Export download files or use the embedding page;
+//! - WebOS account windows use Desktop to open files and confirm Storage saves;
 //! - plug-ins are checked when installed, and filters run, in Web Workers of their own
 //!   (`plugin_workers`, the `vectorcraft-plugin-worker` build), so a plug-in never runs on the page;
 //! - dropped files are read asynchronously by `web::WebShell` and delivered through the inbox; a
@@ -23,6 +24,8 @@
 //! `?host=parent` (in an `<iframe>`), or `data-host="page"` on the canvas, lets the page hosting
 //! the app open files in it and store what it saves (`host`; protocol: `docs/web-embed.md`).
 
+#[cfg(target_arch = "wasm32")]
+mod account;
 #[cfg(target_arch = "wasm32")]
 mod api;
 #[cfg(any(target_arch = "wasm32", test))]

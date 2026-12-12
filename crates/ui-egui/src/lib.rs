@@ -127,6 +127,7 @@ use vectorcraft_engine::{Session, ViewInfo};
 pub use settings::{AppSettings, from_app, parse_legacy};
 pub use state::{UiState, View};
 
+pub mod account_host;
 mod app;
 mod caches;
 mod services;
@@ -140,6 +141,7 @@ pub use ui_fonts::{configure_ui_fonts, ui_fonts};
 
 pub struct VectorcraftApp {
     pub session: Session,
+    pub(crate) account_host: account_host::AccountHost,
     pub ui: UiState,
     pub views: Vec<View>,
     /// The document ([`vectorcraft_engine::DocState::uid`]) each of `views` belonged to at the last
