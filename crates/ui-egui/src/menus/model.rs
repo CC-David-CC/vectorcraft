@@ -38,6 +38,7 @@ pub(crate) const TODO_TOOLTIP: &str = "Coming soon — tracked in the parity pla
 pub(crate) struct Menus {
     key: Option<u64>,
     target: Option<Target>,
+    narrow: bool,
     /// The pass number of the last frame with a pointer button or a key press ([`pressed_pass`]), `None` before the
     /// first: the `input` of [`state_key`].
     pressed: Option<u64>,
@@ -162,10 +163,15 @@ pub(crate) fn refresh(app: &mut VectorcraftApp, ctx: &egui::Context) {
     let press = last_press(app, ctx);
     let key = rows_key(app, press);
     let keymap = keymap_addr(app);
+    let narrow = target == Target::Web && ctx.content_rect().width() < 540.0;
+    let resized = app.menus.narrow != narrow;
+    app.menus.narrow = narrow;
     if app.menus.key == Some(key) && app.menus.target == Some(target) {
         if app.menus.keymap != keymap {
             refresh_shortcuts(app, target);
             app.menus.keymap = keymap;
+        } else if resized {
+            lay_out(app, target);
         }
         return;
     }
@@ -220,7 +226,24 @@ fn refresh_shortcuts(app: &mut VectorcraftApp, target: Target) {
 /// Lays `app.menus.bar` out for `target` into `app.menus.laid`, which is edited only when the laid-out bar differs.
 fn lay_out(app: &mut VectorcraftApp, target: Target) {
     let options = LayoutOptions::new(APP_NAME).label(&translate_label);
-    let laid = layout(&app.menus.bar, target, &options).bar;
+    let mut laid = layout(&app.menus.bar, target, &options).bar;
+    // Keep the format visible in the narrow File > Export flyout. Leave the
+    // catalog, shortcut bindings, translations and native menus alone.
+    if app.menus.narrow && crate::i18n::current() == crate::i18n::Lang::EN {
+        for file in laid.menus.iter_mut().filter(|menu| menu.role == MenuRole::File) {
+            for node in &mut file.children {
+                let Node::Submenu { children, .. } = node else { continue };
+                for child in children {
+                    let Node::Item(item) = child else { continue };
+                    item.label = match item.command.id.as_str() {
+                        "file.export.svg" => tl!("Export SVG…").to_owned(),
+                        "file.export.png" => tl!("Export PNG…").to_owned(),
+                        _ => continue,
+                    };
+                }
+            }
+        }
+    }
     if *app.menus.laid != laid {
         app.menus.laid.edit(|l| *l = laid);
     }
@@ -797,6 +820,28 @@ mod tests {
         let ctx = crate::testing::ui_context();
         refresh(&mut app, &ctx);
         (app, ctx)
+    }
+
+    #[test]
+    fn narrow_web_export_names_keep_formats_and_restore_the_original_rows() {
+        let previous = crate::i18n::current();
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        let (mut app, _) = app_with_document();
+        lay_out(&mut app, Target::Web);
+        let wide = (*app.menus.laid).clone();
+        app.menus.narrow = true;
+        lay_out(&mut app, Target::Web);
+        for (id, label) in [("file.export.svg", "Export SVG…"), ("file.export.png", "Export PNG…")] {
+            let command = CommandRef::new(id);
+            let mut expected = wide.find(&command).unwrap().clone();
+            assert_ne!(expected.label, label);
+            expected.label = label.to_owned();
+            assert_eq!(app.menus.laid.find(&command), Some(&expected));
+        }
+        app.menus.narrow = false;
+        lay_out(&mut app, Target::Web);
+        assert_eq!(*app.menus.laid, wide);
+        crate::i18n::set_current(previous);
     }
 
     /// User Interface › Tool Icons switches the icon each tool's row gives the tool rail, its flyouts and the command
