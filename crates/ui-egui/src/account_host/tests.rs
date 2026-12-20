@@ -173,3 +173,161 @@ fn hosted_native_drawing_round_trips_and_svg_copy_preserves_binding() {
     assert_eq!(app.account_project_state().unwrap().path.as_deref(), Some(path));
     assert!(events.borrow().is_empty());
 }
+
+fn svg_editor() -> VectorcraftApp {
+    VectorcraftApp::new(
+        vectorcraft_engine::Session::new(),
+        crate::Services {
+            account_dispatch: Some(Box::new(|_| panic!("an SVG copy cannot adopt a native save binding"))),
+            download: Some(Box::new(|_, _| panic!("the account host alone owns the output"))),
+            ..Default::default()
+        },
+    )
+}
+
+// Synthetic flag and marker, made from plain editable rectangles for this test.
+const FLAG: &str = concat!(
+    r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100" viewBox="0 0 160 100">"#,
+    r##"<rect x="0" y="0" width="40" height="100" fill="#df273f"/>"##,
+    r##"<rect x="40" y="0" width="120" height="32" fill="#2865da"/>"##,
+    r##"<rect x="40" y="32" width="120" height="68" fill="#21c262"/>"##,
+    r##"<rect x="12" y="12" width="12" height="12" fill="#ffe941"/></svg>"##
+);
+
+fn flag_pixels(doc: &vectorcraft_doc::Document) -> Vec<u8> {
+    let img = vectorcraft_render::Renderer::new().render_region(doc, doc.artboards[0].rect, 1.0, false);
+    assert_eq!((img.width, img.height), (160, 100));
+    img.to_straight()
+}
+
+fn block_svg(app: &mut VectorcraftApp, id: u64, path: Option<&str>, args: Value) {
+    let before = app.account_project_state();
+    assert!(app.capture_account_svg(id, path, &args).is_err());
+    assert!(app.execute_account_operation(id, path, "artwork.flip_horizontal", args).is_err());
+    assert_eq!(app.account_project_state(), before);
+}
+
+#[test]
+fn hosted_svg_whole_artwork_flip_exports_real_pixels_and_undo_restores_the_import() {
+    let mut app = svg_editor();
+    let opened = app.start_account_svg("Private name.svg", FLAG.as_bytes()).unwrap();
+    assert!(opened.dirty && opened.path.is_none());
+    let id = opened.document_id;
+    let doc = &app.session.active().unwrap().doc;
+    let original = flag_pixels(doc);
+    assert_eq!(&original[0..4], &[223, 39, 63, 255]);
+    assert_eq!(&original[(16 * 160 + 16) * 4..][..4], &[255, 233, 65, 255]);
+    let one = doc.layers[0].children().unwrap()[0].id.0;
+    app.run("select.set", json!({"ids":[one]})).unwrap();
+    let start = app.account_project_state().unwrap();
+    let args = json!({"revision":start.revision.to_string()});
+    let flipped = app.execute_account_operation(id, None, "artwork.flip_horizontal", args.clone()).unwrap();
+    let actual = app.account_project_state().unwrap();
+    assert_ne!(actual.revision, start.revision);
+    assert_eq!(flipped, json!({"revision":actual.revision.to_string(),"width":160,"height":100,"objects":4}));
+    block_svg(&mut app, id, None, args);
+    let (summary, bytes) = app.capture_account_svg(id, None, &json!({"revision":actual.revision.to_string()})).unwrap();
+    assert_eq!(flipped, summary);
+    assert_eq!(app.account_project_state().unwrap(), actual);
+    assert!(actual.path.is_none() && actual.dirty);
+    let svg = std::str::from_utf8(&bytes).unwrap();
+    assert!(!svg.contains("Private name") && !svg.contains("<metadata") && !svg.contains("<image"));
+    let reopened = vectorcraft_svg::import(svg).unwrap();
+    assert_eq!(reopened.artboards.len(), 1);
+    let rendered = flag_pixels(&reopened);
+    assert_eq!(rendered, flag_pixels(&app.session.active().unwrap().doc));
+    assert_ne!(rendered, original);
+    for (row, source) in rendered.chunks_exact(160 * 4).zip(original.chunks_exact(160 * 4)) {
+        assert!(row.chunks_exact(4).eq(source.chunks_exact(4).rev()));
+    }
+    let recovery = app.capture_account_recovery(id, actual.revision).unwrap();
+    assert_eq!(flag_pixels(&vectorcraft_format::load(&recovery).unwrap()), rendered);
+    app.run("edit.undo", json!({})).unwrap();
+    assert_eq!(flag_pixels(&app.session.active().unwrap().doc), original);
+}
+
+#[test]
+fn hosted_svg_reflects_about_the_artboard_including_empty_margins() {
+    let mut app = svg_editor();
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="100" viewBox="0 0 160 100"><rect x="1" y="2" width="8" height="5" fill="#ff0000"/></svg>"##;
+    let state = app.start_account_svg("Edge.svg", svg.as_bytes()).unwrap();
+    let args = json!({"revision":state.revision.to_string()});
+    app.execute_account_operation(state.document_id, None, "artwork.flip_horizontal", args).unwrap();
+    let pixels = flag_pixels(&app.session.active().unwrap().doc);
+    assert_eq!(pixels[(3 * 160 + 2) * 4 + 3], 0);
+    assert_eq!(pixels[(3 * 160 + 157) * 4 + 3], 255);
+}
+
+#[test]
+fn hosted_svg_rejects_unapproved_document_input_and_changes() {
+    let mut app = svg_editor();
+    let state = app.start_account_svg("Flag.svg", FLAG.as_bytes()).unwrap();
+    let id = state.document_id;
+    let r = state.revision.to_string();
+    let args = json!({"revision":r});
+    assert!(app.start_account_svg("Again.svg", FLAG.as_bytes()).is_err());
+    block_svg(&mut app, id + 1, None, args.clone());
+    block_svg(&mut app, id, Some("Something.vectorcraft"), args.clone());
+    for invalid in [
+        json!(null),
+        json!({}),
+        json!({"revision":state.revision}),
+        json!({"revision":format!("0{r}")}),
+        json!({"revision":r,"path":"Elsewhere.svg"}),
+    ] {
+        block_svg(&mut app, id, None, invalid);
+    }
+    assert!(app.execute_account_operation(id, None, "object.transform", args.clone()).is_err());
+    app.ime_marked = Some("draft".into());
+    block_svg(&mut app, id, None, args.clone());
+    assert_eq!(app.ime_marked.as_deref(), Some("draft"));
+    app.ime_marked = None;
+    app.account_input_pending(true);
+    block_svg(&mut app, id, None, args.clone());
+    app.account_input_pending(false);
+    app.capture_account_svg(id, None, &args).unwrap();
+    let manual = rectangle(&mut app, 68.);
+    let changed = app.account_project_state().unwrap();
+    block_svg(&mut app, id, None, json!({"revision":changed.revision.to_string()}));
+    assert!(app.session.active().unwrap().doc.node(manual).is_some());
+    let (mut native, _) = editor();
+    let state = native.account_project_state().unwrap();
+    block_svg(&mut native, state.document_id, None, json!({"revision":state.revision.to_string()}));
+}
+
+#[test]
+fn hosted_svg_validates_the_complete_bounded_wire_before_import() {
+    let mut app = svg_editor();
+    for name in ["A.vectorcraft", "sub/A.svg", "Folder\\A.svg", "\n.svg"] {
+        assert!(app.start_account_svg(name, FLAG.as_bytes()).is_err());
+    }
+    let drawings = |w: u32, h: u32, count: usize| {
+        format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">{}</svg>"#,
+            r##"<rect x="0" y="0" width="1" height="1" fill="#FFaA22"/>"##.repeat(count)
+        )
+    };
+    for svg in [
+        drawings(160, 100, 0),
+        drawings(160, 100, 129),
+        drawings(4097, 1, 1),
+        drawings(2049, 2048, 1),
+        drawings(1, 0, 1),
+        FLAG.replace("0 0 160 100", "0 0 80 50"),
+        FLAG.replace("df273f", "abc"),
+        FLAG.replace("df273f", "gggggg"),
+        FLAG.replace("x=\"40\"", "x=\"41\""),
+        FLAG.replace("x=\"40\"", "x=\"-1\""),
+        FLAG.replace("x=\"40\"", "x=\"4.0\""),
+        FLAG.replace("width=\"40\"", "width=\"0\""),
+        FLAG.replace("</svg>", "<text>name</text></svg>"),
+        FLAG.replace("</svg>", "<image/></svg>"),
+        FLAG.replace("<rect ", "<rect opacity=\"0.2\" "),
+        FLAG.repeat(2),
+        " ".repeat(MAX_ACCOUNT_SVG_BYTES + 1),
+    ] {
+        assert!(app.start_account_svg("Rejected.svg", svg.as_bytes()).is_err());
+        assert!(app.session.documents().is_empty());
+    }
+    assert!(app.start_account_svg("Limit.SVG", drawings(4096, 1024, 128).as_bytes()).unwrap().dirty);
+}

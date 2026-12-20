@@ -6,6 +6,9 @@ use vectorcraft_doc::NodeId;
 use vectorcraft_engine::EngineError;
 use vectorcraft_engine::cmd::fileio::{SaveJob, SaveMode};
 
+mod svg;
+pub use svg::MAX_ACCOUNT_SVG_BYTES;
+
 pub const MAX_ACCOUNT_PROJECT_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +55,7 @@ pub(crate) struct AccountHost {
     dialog: Option<(u64, bool)>,
     save: Option<PendingSave>,
     input_pending: bool,
+    imported_svg: Option<std::sync::Arc<vectorcraft_doc::Document>>,
 }
 
 /// Account paths are labels and resource identities. They are never used for filesystem access.
@@ -336,6 +340,9 @@ impl VectorcraftApp {
 
     /// Scope and consent are checked by Desktop before it dispatches this exact target.
     pub fn execute_account_operation(&mut self, document_id: u64, path: Option<&str>, operation: &str, args: Value) -> Result<Value, String> {
+        if operation == "artwork.flip_horizontal" {
+            return self.flip_account_artwork(document_id, path, &args);
+        }
         let state = self
             .account_project_state()
             .filter(|state| state.document_id == document_id && state.path.as_deref() == path)

@@ -5,7 +5,9 @@ use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 use js_sys::{Array, ArrayBuffer, Object, Reflect, Uint8Array};
 use serde_json::{Value, json};
 use vectorcraft_ui_egui::VectorcraftApp;
-use vectorcraft_ui_egui::account_host::{AccountDispatch, AccountIntent, AccountProjectState, AccountSaveKey, MAX_ACCOUNT_PROJECT_BYTES};
+use vectorcraft_ui_egui::account_host::{
+    AccountDispatch, AccountIntent, AccountProjectState, AccountSaveKey, MAX_ACCOUNT_PROJECT_BYTES, MAX_ACCOUNT_SVG_BYTES,
+};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{MessageEvent, Window};
 
@@ -344,8 +346,9 @@ impl Account {
         if settings.as_ref().is_some_and(|value| !value.is_object()) {
             return Err("Invalid new document settings.".into());
         }
-        if nullable_text(data, "importName", 255) != Some(None) {
-            return Err("The account editor needs a native VectorCraft project.".into());
+        let import = nullable_text(data, "importName", 255).ok_or("Invalid VectorCraft import label.")?;
+        if import.is_some() && (path.is_some() || recover || settings.is_some()) {
+            return Err("Import an SVG as a new unsaved drawing.".into());
         }
         let bytes = field(data, "bytes").ok_or("Missing account bytes field.")?;
         let bytes = if bytes.is_null() {
@@ -355,12 +358,17 @@ impl Account {
                 return Err("New document settings cannot replace an existing project's contents.".into());
             }
             let buffer = bytes.dyn_into::<ArrayBuffer>().map_err(|_| "Invalid account project bytes.")?;
-            if !(1..=MAX_ACCOUNT_PROJECT_BYTES).contains(&(buffer.byte_length() as usize)) {
+            let limit = if import.is_some() { MAX_ACCOUNT_SVG_BYTES } else { MAX_ACCOUNT_PROJECT_BYTES };
+            if !(1..=limit).contains(&(buffer.byte_length() as usize)) {
                 return Err("The account project exceeds its size limit.".into());
             }
             Some(Uint8Array::new(buffer.as_ref()).to_vec())
         };
-        let state = app.start_account_document(path.as_deref(), bytes.as_deref(), settings.unwrap_or_else(|| json!({})), recover)?;
+        let state = if let Some(name) = import {
+            app.start_account_svg(&name, bytes.as_deref().ok_or("Missing VectorCraft SVG bytes.")?)?
+        } else {
+            app.start_account_document(path.as_deref(), bytes.as_deref(), settings.unwrap_or_else(|| json!({})), recover)?
+        };
         set(reply, "documentId", state.document_id.to_string())?;
         set(reply, "revision", state.revision.to_string())?;
         set(reply, "path", state.path.map_or(JsValue::NULL, JsValue::from))?;
@@ -437,6 +445,27 @@ impl Account {
     }
 }
 
+// The parent holds an exact one-use authorization until the instant of dispatch.
+fn admit_artwork(data: &JsValue, document: u64) -> Result<(), String> {
+    let denied = "The VectorCraft operation is no longer active.";
+    if text(data, "documentId", 20) != Some(document.to_string()) || !field(data, "path").is_some_and(|value| value.is_null()) {
+        return Err(denied.into());
+    }
+    let request = Object::new();
+    for key in ["requestId", "generation", "documentId", "path", "command", "args"] {
+        set(&request, key, field(data, key).ok_or(denied)?)?;
+    }
+    let window = web_sys::window().ok_or(denied)?;
+    let allowed = field(window.as_ref(), "__webosVectorCommit")
+        .and_then(|value| value.dyn_into::<js_sys::Function>().ok())
+        .and_then(|gate| gate.call1(window.as_ref(), request.as_ref()).ok())
+        .and_then(|value| value.as_bool());
+    if allowed != Some(true) {
+        return Err(denied.into());
+    }
+    Ok(())
+}
+
 fn document_reply(app: &mut VectorcraftApp, kind: &str, data: &JsValue, reply: &Object, transfer: &mut Array) -> Result<(), String> {
     let document = integer(data, "documentId").ok_or("Invalid account document identity.")?;
     set(reply, "documentId", document.to_string())?;
@@ -445,6 +474,18 @@ fn document_reply(app: &mut VectorcraftApp, kind: &str, data: &JsValue, reply: &
         let operation = text(data, "command", 64).ok_or("Invalid account operation.")?;
         let args = text(data, "args", 2048).ok_or("Invalid account operation arguments.")?;
         let value = serde_json::from_str(&args).map_err(|_| "Invalid account operation arguments.")?;
+        if matches!(operation.as_str(), "artwork.flip_horizontal" | "document.export_svg") {
+            admit_artwork(data, document)?;
+            let result = if operation == "document.export_svg" {
+                let (info, bytes) = app.capture_account_svg(document, path.as_deref(), &value)?;
+                *transfer = attach_bytes(reply, &bytes)?;
+                info
+            } else {
+                app.execute_account_operation(document, path.as_deref(), &operation, value)?
+            };
+            set(reply, "result", result.to_string())?;
+            return set(reply, "ok", true);
+        }
         let result = app.execute_account_operation(document, path.as_deref(), &operation, value)?;
         return set(reply, "result", result.to_string());
     }
