@@ -1,6 +1,12 @@
 # Mirror a simple SVG in WebOS with browser QCodex 0.179
 
-**20 December 2026 · Isolated review.** The wider review includes one VectorCraft function among 274 app functions. The 28 functions offered by the signed browser on ksu.codes in release `e0108600` exclude VectorCraft.
+**21 December 2026 · Available on [ksu.codes](https://ksu.codes/).** Browser QCodex offers one VectorCraft operation, `mcp__vectorcraft__flip_copy`. It opens a separate project and saves a reflected SVG. Use the editor directly for general vector editing.
+
+## What persisted in Files
+
+On viewer `7780806335e7`, ARM64 QCodex 0.179.0 and Qwen4 on R730 made a new 160 × 100 SVG from a four-rectangle drawing. A fresh browser downloaded both files and reopened the copy. All four shapes, colors and 16,000 cells matched the expected reflection. The source was byte-identical.
+
+The signed turn took 113 seconds and settled at 7,730 CC for three requests. The independent reopen made no model request. The same tool is available on viewer `68b3a3382c01`. The name of the app distinguishes it from PhotoCraft’s PNG operation.
 
 ## Try it in the editor
 
@@ -24,8 +30,8 @@ The sole MCP pair is namespace `mcp__vectorcraft` and function `flip_copy`, also
 
 ## Package and verify
 
-The [WebOS wrapper](https://github.com/CC-David-CC/WebOS/blob/12f69a08059add02c2d55c896c86af15d8858b2f/assembly/viewer/vectorcraft-app.mjs) selects WebGL. Build VectorCraft `8031393b` with Rust, the `wasm32-unknown-unknown` target, Trunk and [packaging/web/package.sh](../packaging/web/package.sh). Pass a verified site to the viewer with `--vectorcraft-site`. Keep Desktop, [Files copy checks](https://github.com/CC-David-CC/files/blob/949fccf1db467be8519aab0851c623207bee9e4d/src/photo-copy.mjs) and the [shared QCodex adapter](https://github.com/CC-David-CC/webos-qcodex/blob/de18716d6ec49d66dcc00c91184d7ac40e89d58c1914970efd3f06015f979597/photocraft-mcp.mjs) together. The adapter also serves PhotoCraft under a separate namespace.
+The [WebOS wrapper](https://github.com/CC-David-CC/WebOS/blob/12f69a08059add02c2d55c896c86af15d8858b2f/assembly/viewer/vectorcraft-app.mjs) selects WebGL. Build VectorCraft `8031393b` with Rust, the `wasm32-unknown-unknown` target, Trunk and [packaging/web/package.sh](../packaging/web/package.sh). Pass a verified site to the viewer with `--vectorcraft-site`. Keep Desktop, [Files copy checks](https://github.com/CC-David-CC/files/blob/949fccf1db467be8519aab0851c623207bee9e4d/src/photo-copy.mjs) and the [shared QCodex adapter](https://github.com/CC-David-CC/webos-qcodex/blob/1e02122944d0be52568eac90230e95078f833d7c6c116ea99db30b36ea5e180b/photocraft-mcp.mjs) together. The adapter also serves PhotoCraft under a separate namespace.
 
 [Isolated Chromium tests](https://github.com/CC-David-CC/WebOS/blob/12f69a08059add02c2d55c896c86af15d8858b2f/docs/browser-qcodex-179-review.md#vectorcraft-horizontal-svg-copies) used SwiftShader software rendering at 1360 px and 390 px with touch emulation. Manual and scripted exports agreed on the 160 × 100 drawing. Reopening verified the colors and geometry, and the source stayed intact. A second drawing tested the margins. Files refused an occupied name.
 
-The development build exceeded the viewer size limit. An [optimized rehearsal](https://github.com/CC-David-CC/WebOS/blob/12f69a08059add02c2d55c896c86af15d8858b2f/docs/browser-qcodex-179-review.md#vectorcraft-packaging-follow-up) fit under 128 MiB after a separate Binaryen 133 step with explicit module features. Reproduce that step in the normal build. Hardware rendering, a physical phone, signed ARM64 model requests, durable account storage and billing remain unverified.
+The development build exceeded the viewer size limit. An [optimized rehearsal](https://github.com/CC-David-CC/WebOS/blob/12f69a08059add02c2d55c896c86af15d8858b2f/docs/browser-qcodex-179-review.md#vectorcraft-packaging-follow-up) fit under 128 MiB after a separate Binaryen 133 step with explicit module features. The signed package used an optimized Rust build and Binaryen 133 with explicit target features. Its 108,881,364 bytes of packaged assets fit the limit. Check the size when rebuilding. A physical phone and unrestricted SVG editing remain outside the tested scope.

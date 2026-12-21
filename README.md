@@ -170,7 +170,7 @@ exposes to agents, and exported by VectorCraft's own renderer. The source files 
 
 ## Quick start
 
-[Mirror an SVG in WebOS with browser QCodex 0.179](docs/browser-qcodex-179.md) covers the manual controls, the copy tool in review and how to check the saved result.
+[Mirror an SVG in WebOS with browser QCodex 0.179](docs/browser-qcodex-179.md) covers the manual controls, the signed copy tool and how to check a saved SVG.
 
 For posters and sewing patterns, see [Print a large poster across multiple pages](docs/print-tiling.md).
 
