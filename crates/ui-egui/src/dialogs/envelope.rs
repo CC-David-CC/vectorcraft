@@ -157,7 +157,7 @@ pub fn open(app: &mut VectorcraftApp, id: &str) -> Result<Value, String> {
     let (kind, fields) = match id {
         MAKE_WARP | RESET_WARP => {
             let warp = info["type"] == "warp";
-            let own = |k: &str, d: f64| if warp { num(k, d) } else { d };
+            let own = |k: &str, d: f64| if warp { num(k, d).clamp(-100.0, 100.0) } else { d };
             let style = if warp { info["style"].clone() } else { json!("arc") };
             let horizontal = if !warp || info["horizontal"] != false { "horizontal" } else { "vertical" };
             (
@@ -346,7 +346,7 @@ pub fn control_bar(app: &mut VectorcraftApp, ui: &mut egui::Ui) {
     let Some((editing, bar)) = bar_of(app) else { return };
     let mut run: Option<(&'static str, Value)> = None;
     let mut options = false;
-    member(ui, |ui| {
+    Row::new().gap(Gap::Item).fit_rank(crate::chrome::rank::EDIT_MODE).show(ui, |ui, _| {
         Divider::vertical().show(ui);
         for (contents, icon, tip) in [(false, "dc-mesh", tl!("Edit Envelope")), (true, "shapes", tl!("Edit Contents"))] {
             let name = row_label(tip);
@@ -604,6 +604,26 @@ mod tests {
     }
 
     #[test]
+    fn reset_warp_opens_at_the_limits_for_percentages_outside_the_range() {
+        let (mut app, _) = app_with_rect();
+        app.run(MAKE_WARP, json!({})).unwrap();
+        let id = envelope(&app).0;
+        let doc = std::sync::Arc::make_mut(&mut app.session.doc_mut().unwrap().doc);
+        let NodeKind::Envelope { kind, .. } = &mut doc.node_mut(id).unwrap().kind else { panic!("an envelope") };
+        let EnvelopeKind::Warp { bend, h, v, .. } = kind.as_mut() else { panic!("a warp") };
+        (*bend, *h, *v) = (150.0, -130.0, 120.0);
+
+        open(&mut app, RESET_WARP).unwrap();
+        let id = dialog(&app);
+        let fields = json_fields(&app, id);
+        assert_eq!([fields["bend"].as_f64(), fields["h"].as_f64(), fields["v"].as_f64()], [Some(100.0), Some(-100.0), Some(100.0)]);
+        accept(&mut app, id);
+        assert!(open_ids(&app).is_empty());
+        let info = app.run("object.envelope.info", json!({})).unwrap();
+        assert_eq!([info["bend"].as_f64(), info["h"].as_f64(), info["v"].as_f64()], [Some(100.0), Some(-100.0), Some(100.0)]);
+    }
+
+    #[test]
     fn envelope_warp_refuses_preview_and_ok_in_the_other_drawing() {
         let (mut app, _) = app_with_rect();
         open(&mut app, MAKE_WARP).unwrap();
@@ -774,6 +794,13 @@ mod tests {
         assert_eq!(label(&app), "Edit Envelope");
         crate::tests_synthetic::key_frame(&mut app, &crate::testing::ui_context(), vec![]);
         assert!(crate::menus::shortcut_of(&app, "object.envelope.editContents").is_none(), "its reference shortcut is Paste in Place's here");
+        // The label goes by the first envelope selected, as the command does, wherever it is in the selection.
+        let (envelope, _) = envelope(&app);
+        let other = app.run("shape.rectangle", json!({"x": 10, "y": 10, "width": 20, "height": 20})).unwrap()["id"].clone();
+        app.run("select.set", json!({"ids": [other, envelope.0]})).unwrap();
+        assert_eq!(label(&app), "Edit Envelope");
+        app.run("object.envelope.editContents", json!({})).unwrap();
+        assert_eq!(label(&app), "Edit Contents");
     }
 
     #[test]

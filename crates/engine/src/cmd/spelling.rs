@@ -111,7 +111,7 @@ pub fn specs() -> Vec<CommandSpec> {
             "Import Custom Dictionary",
             [],
             None,
-            "{path? | data?: UTF-8 text | dataBase64?, preview?: bool (default false)} imports one custom word per line, merging without deleting existing words; give exactly one source. Blank lines and a leading UTF-8 BOM are ignored. Invalid words reject the whole import. At most 1,000,000 bytes and 10000 nonblank lines. preview returns normalized words without changing the dictionary; otherwise the words are saved together → {words: [word…], added?: [word…]}",
+            "{path? | data?: UTF-8 text | dataBase64?, preview?: bool (default false)} imports one custom word per line, merging without deleting existing words; give exactly one source. Blank lines and a leading UTF-8 BOM are ignored. Invalid words reject the whole import, and the error gives the word's line number in the text, blank lines included. At most 1,000,000 bytes and 10000 nonblank lines. preview returns normalized words without changing the dictionary; otherwise the words are saved together → {words: [word…], added?: [word…]}",
             always,
             import_dictionary
         ),
@@ -366,6 +366,7 @@ fn in_paint_order(d: &Document, mut ids: Vec<NodeId>) -> Vec<NodeId> {
 fn suggest(_s: &mut Session, p: &Value) -> Result<Value> {
     const C: &str = "text.spelling.suggest";
     let word = str_param(p, "word").map(str::trim).filter(|w| !w.is_empty()).ok_or_else(|| bad(C, "missing `word`"))?;
+    let lang = super::recorded_text(p, "lang", C)?;
     let max = whole_or(p, "max", 5, C)?;
     if !(1..=MAX_SUGGESTIONS).contains(&max) {
         return Err(bad(C, format!("`max` must be 1 to {MAX_SUGGESTIONS}")));
@@ -373,7 +374,7 @@ fn suggest(_s: &mut Session, p: &Value) -> Result<Value> {
     if word.len() > MAX_WORD_LEN {
         return Ok(json!({ "suggestions": [] }));
     }
-    let lang = ProofLang::from_tag(str_param(p, "lang"));
+    let lang = ProofLang::from_tag(lang);
     // `max` is at most MAX_SUGGESTIONS, so it fits.
     let suggestions = craft_proof::suggest_in(word, usize::try_from(max).unwrap_or(5), lang);
     Ok(json!({ "suggestions": suggestions }))
@@ -543,14 +544,18 @@ fn import_dictionary(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut words = BTreeSet::new();
     let mut count = 0;
-    for line in text.strip_prefix('\u{feff}').unwrap_or(text).lines().filter(|line| !line.trim().is_empty()) {
+    // Blank lines are skipped but still numbered, so an error names the line in the file.
+    for (number, line) in (1..).zip(text.strip_prefix('\u{feff}').unwrap_or(text).lines()) {
+        if line.trim().is_empty() {
+            continue;
+        }
         count += 1;
         if count > MAX_EDIT_WORDS {
             return Err(bad(C, "the dictionary contains too many words"));
         }
         let word = custom_word(line)
             .filter(|word| custom_word(word).as_deref() == Some(word.as_str()))
-            .ok_or_else(|| bad(C, format!("line {count} is not one valid custom word")))?;
+            .ok_or_else(|| bad(C, format!("line {number} is not one valid custom word")))?;
         words.insert(word);
     }
     let words: Vec<String> = words.into_iter().collect();

@@ -14,6 +14,7 @@ use craft_geom::bez::unit;
 use craft_geom::{Affine, Point, Vec2};
 use serde_json::{Value, json};
 use vectorcraft_doc::hit::hit_test;
+use vectorcraft_doc::text::CHAR_SCALE;
 use vectorcraft_doc::{CharStyle, NodeId, NodeKind, TextObject};
 use vectorcraft_text::{FontDb, PositionedGlyph, TextLayout, edit};
 
@@ -158,14 +159,13 @@ fn char_box(t: &TextObject, lay: &TextLayout, gi: usize) -> Option<CharBox> {
     // The corners of its glyphs' boxes in the first glyph's font units (y down). A list marker's
     // glyphs (length 0) stand for no character.
     let to_glyph = m.inverse();
-    let corners: Vec<Point> = lay
+    let corners = lay
         .glyphs
         .iter()
         .filter(|h| h.byte == g.byte && h.len > 0 && h.line == g.line && !h.off_path)
         .filter_map(glyph_quad)
         .flatten()
-        .map(|p| to_glyph * p)
-        .collect();
+        .map(|p| to_glyph * p);
     let (mut x0, mut x1, mut y0, mut y1) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
     for p in corners {
         (x0, x1, y0, y1) = (x0.min(p.x), x1.max(p.x), y0.min(p.y), y1.max(p.y));
@@ -180,19 +180,37 @@ fn char_box(t: &TextObject, lay: &TextLayout, gi: usize) -> Option<CharBox> {
     // way baseline shift moves the column's sideways glyphs.
     let up = unit(linear(m * g.unturned, Vec2::new(0.0, -1.0)));
     let up = if d.cross(up).abs() > 1e-6 { up } else { Vec2::new(d.y, -d.x) };
-    let style = edit::slice_runs(&t.runs, g.byte, g.byte + g.len).first().map(|r| r.style.clone())?;
+    let runs = edit::slice_runs(&t.runs, g.byte, g.byte + g.len);
+    let style = &runs.first()?.style;
     Some(CharBox {
         start: g.byte,
         quad,
         pen,
-        pivot: m * g.pivot,
+        pivot: m * g.turn_center,
         along: if g.rtl { -d } else { d },
         up,
         ex,
         ey,
         kerned: lay.glyphs.iter().any(|h| h.line == g.line && h.len > 0 && h.byte + h.len == g.byte && h.rtl == g.rtl),
-        style: t.effective_char_style(&style)?,
+        style: t.effective_char_style(style)?,
     })
+}
+
+/// Choose the last box containing the point, or the first equally nearest box when none contains it.
+fn hit_box(boxes: impl Iterator<Item = (usize, [Point; 4])>, p: Point) -> Option<usize> {
+    let mut containing = None;
+    let mut nearest: Option<(usize, f64)> = None;
+    for (byte, q) in boxes {
+        if in_quad(&q, p) {
+            containing = Some(byte);
+        } else if containing.is_none() {
+            let distance = (q[0].midpoint(q[2]) - p).hypot2();
+            if nearest.is_none_or(|(_, best)| distance.total_cmp(&best).is_lt()) {
+                nearest = Some((byte, distance));
+            }
+        }
+    }
+    containing.or(nearest.map(|(byte, _)| byte))
 }
 
 impl TouchTypeTool {
@@ -230,14 +248,13 @@ impl TouchTypeTool {
         let t = text_of(cx, h.leaf)?;
         let lay = self.layout(t);
         let local = t.xf.inverse() * p;
-        let boxes: Vec<(usize, [Point; 4])> = (lay.glyphs.iter().enumerate())
+        let boxes = lay
+            .glyphs
+            .iter()
+            .enumerate()
             .filter(|(gi, g)| g.len > 0 && !g.off_path && !is_inline(&lay, *gi))
-            .filter_map(|(_, g)| Some((g.byte, glyph_quad(g)?)))
-            .collect();
-        let center = |q: &[Point; 4]| q[0].midpoint(q[2]);
-        let hit = boxes.iter().rev().find(|(_, q)| in_quad(q, local));
-        let best = hit.or_else(|| boxes.iter().min_by(|(_, a), (_, b)| (center(a) - local).hypot2().total_cmp(&(center(b) - local).hypot2())))?;
-        Some((h.leaf, best.0))
+            .filter_map(|(_, g)| Some((g.byte, glyph_quad(g)?)));
+        Some((h.leaf, hit_box(boxes, local)?))
     }
 
     /// The handle of `b` (of an object drawn through `xf`) under `p`, document space.
@@ -307,27 +324,30 @@ impl TouchTypeTool {
         let moved = linear(inv, p - d.press);
         let st = &b.style;
         let mut out = json!({"id": id.0, "start": b.start});
+        // A drag past the scales the command takes stops at the limit.
+        let scale = |v: f64| json!(v.clamp(*CHAR_SCALE.start(), *CHAR_SCALE.end()));
         match d.part {
             Part::Move => out = Self::move_params(id, t, b, moved),
             Part::HScale => {
                 let w = (b.quad[1] - b.quad[0]).hypot();
-                out["hScale"] = json!(st.h_scale * factor(w + moved.dot(b.ex), w));
+                out["hScale"] = scale(st.h_scale * factor(w + moved.dot(b.ex), w));
             }
             Part::VScale => {
                 let h = (b.quad[0] - b.pen).dot(b.ey);
-                out["vScale"] = json!(st.v_scale * factor(h + moved.dot(b.ey), h));
+                out["vScale"] = scale(st.v_scale * factor(h + moved.dot(b.ey), h));
             }
             Part::Scale => {
                 let v = b.quad[1] - b.pen;
                 let s = factor((v + moved).dot(v), v.hypot2());
-                out["hScale"] = json!(st.h_scale * s);
-                out["vScale"] = json!(st.v_scale * s);
+                out["hScale"] = scale(st.h_scale * s);
+                out["vScale"] = scale(st.v_scale * s);
             }
             Part::Rotate => {
                 let (from, to) = (inv * d.press - b.pivot, inv * p - b.pivot);
                 // Text space has y down, so a growing angle turns clockwise; rotation counts
                 // counter-clockwise.
-                let turned = (to.y.atan2(to.x) - from.y.atan2(from.x)).to_degrees();
+                // The angle between them, within half a turn: a drag can cross where atan2 starts over.
+                let turned = from.cross(to).atan2(from.dot(to)).to_degrees();
                 out["rotation"] = json!(st.rotation - turned);
             }
         }

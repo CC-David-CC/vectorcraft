@@ -134,6 +134,9 @@ impl<T> PropMap<T> {
 pub(crate) const WRITABLE: u8 = 1;
 pub(crate) const ENUMERABLE: u8 = 2;
 pub(crate) const CONFIGURABLE: u8 = 4;
+/// A `const` statement made the property read-only ([`crate::Options::var_constants`]), and may
+/// give it a new value.
+pub(crate) const CONSTANT: u8 = 8;
 /// Writable, enumerable and configurable: a property made by assignment.
 pub(crate) const OPEN: u8 = WRITABLE | ENUMERABLE | CONFIGURABLE;
 /// Writable and configurable but not enumerable: the built-in methods.
@@ -285,8 +288,12 @@ pub(crate) enum Class {
     Proxy(Box<ProxyData>),
     /// An `XMPMeta` object and its metadata ([`crate::xmp_classes`]).
     Xmp(Box<crate::xmp::Meta>),
+    /// An `XMPIterator` object and its walk ([`crate::xmp_classes`]).
+    XmpIterator(Box<crate::xmp::walk::Walk>),
     /// An object the `XMPFile` constructor made ([`crate::xmp_classes`]).
     XmpFile(Box<PropMap<Value>>),
+    /// An `XMPDateTime` object and its value ([`crate::xmp_classes`]).
+    XmpDate(Box<crate::xmp::date::DateTime>),
     /// A module namespace object (ECMA-262 2015 section 9.4.6): its own properties are the
     /// module's exports, read live from the bindings they name.
     ModuleNamespace(Box<ModuleExports>),
@@ -297,6 +304,8 @@ pub(crate) enum Class {
     FsEntry(Str, Box<PropMap<Value>>),
     /// A `UnitValue` object and its measurement ([`crate::unit_value`]).
     UnitValue(Box<crate::unit_value::Measure>),
+    /// A ScriptUI drawing path and its parts, which a control's `graphics` object builds.
+    ScriptUiPath(Vec<crate::scriptui::PathPart>),
     /// A promise (ECMA-262 11th edition, section 25.6) and its state.
     Promise(Box<crate::builtins::promise::PromiseData>),
     /// The state that the functions a promise operation makes share; scripts never see it.
@@ -611,7 +620,14 @@ impl Class {
             Class::XmlList(_) => "XMLList",
             Class::Namespace(_) => "Namespace",
             Class::QName { .. } => "QName",
-            Class::XmlFilter(_) | Class::Xmp(_) | Class::XmpFile(_) | Class::PromiseRecord(_) | Class::Activation(_) => "Object",
+            Class::ScriptUiPath(_)
+            | Class::XmlFilter(_)
+            | Class::Xmp(_)
+            | Class::XmpIterator(_)
+            | Class::XmpFile(_)
+            | Class::XmpDate(_)
+            | Class::PromiseRecord(_)
+            | Class::Activation(_) => "Object",
             Class::Promise(_) => "Promise",
             Class::Math => "Math",
             Class::Json => "JSON",
@@ -784,6 +800,8 @@ pub(crate) const PROXY_BYTES: usize = 32;
 pub(crate) const SYMBOL_BYTES: usize = 48;
 /// The estimated bytes of the measurement a `UnitValue` object holds.
 pub(crate) const UNIT_VALUE_BYTES: usize = 32;
+/// The estimated bytes of one part of a ScriptUI drawing path.
+pub(crate) const PATH_PART_BYTES: usize = 40;
 /// The estimated bytes of a piece of code without its instructions, tables and strings.
 const CODE_BYTES: usize = 384;
 /// The estimated bytes of a Map or Set position, with its entry in the hash index.
@@ -1284,6 +1302,7 @@ fn trace_object(o: &Object, work: &mut Vec<u32>, strings: &mut StringSizes) -> u
             extra = VIEW_BYTES;
         }
         Class::Xmp(meta) => extra = meta.heap_bytes(),
+        Class::XmpIterator(walk) => extra = walk.heap_bytes(),
         Class::XmpFile(fields) => {
             for (name, value) in fields.iter() {
                 strings.add_key(name);
@@ -1291,6 +1310,7 @@ fn trace_object(o: &Object, work: &mut Vec<u32>, strings: &mut StringSizes) -> u
             }
             extra = std::mem::size_of::<PropMap<Value>>() + PROP_BYTES * fields.len();
         }
+        Class::XmpDate(date) => extra = std::mem::size_of_val(&**date),
         Class::FsEntry(path, fields) => {
             strings.add(path);
             for (name, value) in fields.iter() {
@@ -1332,6 +1352,7 @@ fn trace_object(o: &Object, work: &mut Vec<u32>, strings: &mut StringSizes) -> u
             }
             extra = a.bytes();
         }
+        Class::ScriptUiPath(parts) => extra = PATH_PART_BYTES.saturating_mul(parts.len()),
         _ => {}
     }
     OBJECT_BYTES + PROP_BYTES * (o.props.len() + syms) + extra

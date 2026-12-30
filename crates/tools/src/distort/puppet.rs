@@ -20,12 +20,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use craft_geom::{BezPath, Point, Rect};
+use craft_geom::{Affine, BezPath, Point, Rect};
 use serde_json::{Value, json};
 use vectorcraft_doc::{Document, Node, NodeId, PuppetPin, PuppetPins};
 
 use super::arap::{self, Mesh, MeshOptions, default_pins};
-use super::{BLUE, collect_points, warp_node_with};
+use super::{BLUE, collect_points, start_warp_corner_axes, warp_node};
 use crate::{Action, Cursor, Mods, Overlay, PointerEvent, PointerKind, Tool, ToolContext, ToolKey};
 
 /// Outlines and bounds of the given objects (what the mesh is built over).
@@ -150,6 +150,7 @@ impl PinSet {
 /// start again from it.
 pub fn warp_from_rest(doc: &mut Document, ids: &[NodeId], pins: Vec<PuppetPin>, expand: f64) -> Result<(), String> {
     let (rest, _) = rest_and_pins(doc, ids).ok_or("nothing to warp")?;
+    let moved = !at_rest(&pins);
     let rest = if pins.is_empty() {
         ids.iter().map(|id| doc.node_arc(*id).cloned()).collect::<Option<Vec<_>>>().ok_or("nothing to warp")?
     } else {
@@ -159,9 +160,17 @@ pub fn warp_from_rest(doc: &mut Document, ids: &[NodeId], pins: Vec<PuppetPin>, 
         }
         let deformed = arap::deform(&mesh, &solver_pins(&pins));
         let f = |q: Point| mesh.map(&deformed, q);
+        // Blends draw the rest shapes where they drew them before the first warp.
+        for (id, r) in ids.iter().zip(&rest) {
+            *doc.node_mut(*id).ok_or("the artwork is gone")? = Node::clone(r);
+        }
+        let placements = doc.corner_placements(ids.iter().copied().filter(|_| moved));
         for (id, r) in ids.iter().zip(&rest) {
             let mut n = Node::clone(r);
-            warp_node_with(&mut n, &f);
+            if moved {
+                start_warp_corner_axes(&mut n, placements.get(id).copied().unwrap_or(Affine::IDENTITY), None);
+            }
+            warp_node(&mut n, &f, None, None);
             *doc.node_mut(*id).ok_or("the artwork is gone")? = n;
         }
         rest
@@ -343,6 +352,13 @@ impl Tool for PuppetWarpTool {
     fn id(&self) -> &'static str {
         "puppetWarp"
     }
+    fn hover_ended(&mut self, _cx: &ToolContext) {
+        self.hover = None;
+        self.off_mesh = None;
+    }
+    fn wants_rehover(&self) -> bool {
+        self.drag.is_none() && self.hover.is_none()
+    }
     fn pointer(&mut self, cx: &ToolContext, ev: &PointerEvent) -> Vec<Action> {
         let p = ev.pos;
         match ev.kind {
@@ -417,6 +433,7 @@ impl Tool for PuppetWarpTool {
             }
             PointerKind::Up => match self.drag.take() {
                 Some(_) => {
+                    self.hover = self.hover.filter(|(at, mods)| *at == p && *mods == ev.mods);
                     self.start = None;
                     vec![Action::Commit, Action::Notify("pins".into())]
                 }
@@ -741,9 +758,20 @@ mod tests {
         r.ev(PointerKind::Move, 125.0, 150.0, alt());
         assert_eq!(r.cursor(125.0, 150.0, alt()), Cursor::Rotate);
         assert!(r.overlays().iter().any(|o| matches!(o, Overlay::Path { dashed: true, .. })), "dotted ring");
+        r.tool.hover_ended(&cx(&r.doc, &r.sel, &paint()));
+        assert!(!r.overlays().iter().any(|o| matches!(o, Overlay::Path { dashed: true, .. })), "the idle turn ring disappears off canvas");
+        r.ev(PointerKind::Move, 125.0, 150.0, alt());
+        assert!(r.overlays().iter().any(|o| matches!(o, Overlay::Path { dashed: true, .. })), "the turn ring returns on reentry");
         assert_ne!(r.cursor(125.0, 150.0, Mods::default()), Cursor::Rotate, "only with Alt");
+        r.click(125.0, 150.0, alt());
+        assert!(
+            r.overlays().iter().any(|o| matches!(o, Overlay::Path { dashed: true, .. })),
+            "a stationary release retains the current idle turn ring"
+        );
         // Drag a quarter turn around it.
         assert_eq!(r.ev(PointerKind::Down, 125.0, 150.0, alt()), vec![Action::Begin("Puppet Warp".into())]);
+        r.tool.hover_ended(&cx(&r.doc, &r.sel, &paint()));
+        assert!(r.overlays().iter().any(|o| matches!(o, Overlay::Path { dashed: true, .. })), "the active turn ring stays");
         let acts = r.ev(PointerKind::Drag, 110.0, 165.0, alt());
         let Action::Preview(cmd, v) = &acts[0] else { panic!("{acts:?}") };
         assert_eq!(cmd, "object.puppetWarp");
@@ -780,7 +808,9 @@ mod tests {
         // Back where it started: the original shape, not a warp of a warp.
         let back = r.doc.node(r.sel.objects[0]).unwrap();
         let (a, b) = (rest.path_data().unwrap(), back.path_data().unwrap());
-        let worst = a.subpaths[0].anchors.iter().zip(&b.subpaths[0].anchors).map(|(x, y)| x.p.distance(y.p)).fold(0.0, f64::max);
+        let (a, b) = (&a.subpaths[0].anchors, &b.subpaths[0].anchors);
+        assert!(!a.is_empty() && a.len() == b.len(), "{} anchors for {}", b.len(), a.len());
+        let worst = a.iter().zip(b).map(|(x, y)| x.p.distance(y.p)).fold(0.0, f64::max);
         assert!(worst < 0.01, "{worst}");
     }
 
@@ -794,6 +824,9 @@ mod tests {
         assert_eq!(r.pins().len(), 4);
         assert!(r.tool.selected.is_empty(), "the click deselects the pins");
         assert!(r.overlays().iter().any(|o| matches!(o, Overlay::Label { text, .. } if text == OFF_MESH)));
+        r.tool.hover_ended(&cx(&r.doc, &r.sel, &paint()));
+        assert!(!r.overlays().iter().any(|o| matches!(o, Overlay::Label { .. })), "the off-mesh label disappears off canvas");
+        r.click(400.0, 400.0, Mods::default());
         r.ev(PointerKind::Move, 450.0, 450.0, Mods::default());
         assert!(!r.overlays().iter().any(|o| matches!(o, Overlay::Label { .. })), "gone once the pointer moves on");
         // The command refuses a pin off the mesh.

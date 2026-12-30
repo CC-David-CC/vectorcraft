@@ -6,7 +6,8 @@
 //!   transparency (the app flattens it before writing), no layers, PDF 1.3.
 //! - PDF/X-3:2002: colors are ICC-based (always tagged), except CMYK colors in the CMYK output
 //!   intent's profile, which are DeviceCMYK (with `profiles` `none`, all CMYK colors unless they
-//!   are converted to a CMYK destination of another profile), no transparency, no layers, PDF 1.3.
+//!   are converted to a CMYK destination of another profile). Beside DeviceCMYK, grays are black
+//!   ink and gray images without a profile are DeviceGray. No transparency, no layers, PDF 1.3.
 //! - PDF/X-4:2010: transparency and layers are kept, colors are tagged as in PDF/X-3, PDF 1.6 at
 //!   most, and the XMP metadata names the standard too and carries `xmp:MetadataDate`.
 //! - All of them: a `/GTS_PDFX` output intent (blank, the CMYK profile in effect, embedded), a
@@ -145,11 +146,13 @@ pub(crate) fn finish(mut pdf: Vec<u8>, standard: Standard, pdf13: bool) -> Resul
 /// Refuse a file (`objects`, without its stream data) with transparency: `kind` files have none.
 fn flat(objects: &[u8], kind: &str) -> Result<(), PdfError> {
     match transparency(objects) {
-        Some(what) => Err(PdfError::Unsupported(format!(
-            "{kind} files have no transparency, and the file would have {what}: flatten it first (object.flattenTransparency)"
-        ))),
+        Some(what) => Err(transparency_error(kind, what)),
         None => Ok(()),
     }
+}
+
+pub(crate) fn transparency_error(kind: &str, what: &str) -> PdfError {
+    PdfError::Unsupported(format!("{kind} files have no transparency, and the file would have {what}: flatten it first (object.flattenTransparency)"))
 }
 
 /// Refuse a written file that breaks `standard`: transparency in PDF/X-1a and PDF/X-3 (soft

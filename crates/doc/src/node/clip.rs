@@ -1,23 +1,110 @@
 use super::kind::NodeKind;
-use super::{BezPath, FillRule, Node, Outliner, Rect, shapes};
+use super::{Appearance, Arc, BezPath, FillRule, Node, NodeId, ObjectAttributes, Outliner, Rect, shapes};
+use crate::appearance::effects_leave_pixels;
+use crate::live::{Hooks, MAX_GENERATED, expanded_clip_group, expanded_with_placed_frames, is_live, with_generation_budget};
+use std::collections::HashSet;
 
 /// Unites filled regions (each under its own fill rule) into one path filled non-zero. Booleans
 /// live above this crate (`craft-pathops`), so callers supply it.
 pub type Uniter<'a> = &'a dyn Fn(&[(BezPath, FillRule)]) -> BezPath;
 
+/// Intersects filled regions (each under its own fill rule) into one path filled non-zero: what
+/// all of them cover. Booleans live above this crate (`craft-pathops`), so callers supply it.
+pub type Intersector<'a> = &'a dyn Fn(&[(BezPath, FillRule)]) -> BezPath;
+
+/// What the region of a clipping path takes from the crates above this one
+/// ([`Node::clip_outline_with`]).
+#[derive(Clone, Copy, Default)]
+pub struct ClipHooks<'a> {
+    /// Type as its glyph outlines.
+    pub text: Outliner<'a>,
+    /// The art of a live object with the geometry effects left on it applied, innermost first
+    /// (`None` when it has none). Without this hook, they do not reshape the region.
+    pub live_effects: Outliner<'a>,
+    /// An object in an envelope with Distort Appearance, as [`Hooks::clip_appearance`] gives it: with
+    /// its geometry effects applied before the envelope bends it. Without this hook, they stay on the
+    /// bent art.
+    pub bent_effects: Outliner<'a>,
+    /// Charge generated live artwork, or check cancellation with zero. After refusal, keep returning false.
+    pub reserve: Option<&'a dyn Fn(usize) -> bool>,
+}
+
 impl Node {
     /// The filled regions this object clips to as the clipping path of a clip group, in document
-    /// space, each with its fill rule: a path, a compound path (with its holes), an image's frame,
-    /// text outlined by `text` (glyph outlines need the font engine, above this crate), the visible
-    /// members of a group (their union) and the clipping path of a nested clip group. Live objects
-    /// are evaluated first. Guides and symbol instances add nothing.
+    /// space, each with its fill rule: a path, a compound path (with its holes), the frame of an
+    /// image or a placed document (also in a live object), text outlined by `text` (glyph outlines
+    /// need the font engine, above this crate), the visible members of a group (their union) and
+    /// the clipping path of a nested clip group. Live objects are evaluated first, without the live
+    /// art in them that adds nothing: hidden members, what a nested clip group clips and opacity
+    /// masks. Guides and symbol instances add nothing. A group that clips by its members' overlap
+    /// ([`crate::NodeExtras::clip_intersect`]) is clipped to by [`Self::clip_parts`], not by these
+    /// shapes alone.
     pub fn clip_shapes(&self, text: Outliner) -> Vec<(BezPath, FillRule)> {
+        self.clip_shapes_with(ClipHooks { text, ..Default::default() })
+    }
+
+    fn clip_shapes_with(&self, hooks: ClipHooks) -> Vec<(BezPath, FillRule)> {
         let mut out = vec![];
-        self.push_clip_shapes(text, &mut out);
+        self.push_clip_shapes(hooks, &mut out);
         out
     }
 
-    fn push_clip_shapes(&self, text: Outliner, out: &mut Vec<(BezPath, FillRule)>) {
+    /// Does `found` hold for an object in the source of live object `self` whose art can add to the
+    /// region that `self` clips to? Hidden objects count, as the steps of a blend can show them. The
+    /// art that a nested clip group clips does not.
+    pub fn live_clip_source_has(&self, found: &dyn Fn(&Node) -> bool) -> bool {
+        let members: &[std::sync::Arc<Node>] = match &self.kind {
+            NodeKind::Group { clip: true, .. } => self.clipping_path().map_or(&[], std::slice::from_ref),
+            _ => self.children().map_or(&[], Vec::as_slice),
+        };
+        members.iter().any(|c| found(c) || c.live_clip_source_has(found))
+    }
+
+    /// Can effects in the art of live object `self` reshape the region it clips to: does `found`
+    /// hold for an object in its source ([`Self::live_clip_source_has`]), or is it or an object in it
+    /// a distorted Repeater, whose copies take the effects of its boundary?
+    pub fn live_clip_has_effects(&self, found: &dyn Fn(&Node) -> bool) -> bool {
+        let distorted = |n: &Node| matches!(&n.kind, NodeKind::Repeat(r) if r.distorted());
+        distorted(self) || self.live_clip_source_has(&|c| distorted(c) || found(c))
+    }
+
+    /// Whether this object, as a clipping path, clips to where its members overlap: a plain group
+    /// made a clipping path by Make Clipping Mask ([`crate::NodeExtras::clip_intersect`]), directly
+    /// or as the clipping path of a nested clip group.
+    pub fn clips_by_overlap(&self) -> bool {
+        match &self.kind {
+            NodeKind::Group { clip: false, .. } => self.extras().clip_intersect,
+            NodeKind::Group { clip: true, .. } => self.clipping_path().is_some_and(|c| c.clips_by_overlap()),
+            _ => false,
+        }
+    }
+
+    /// The parts of the region this object clips to as the clipping path of a clip group: the
+    /// region is what every part covers, and each part covers the union of its shapes
+    /// ([`Self::clip_shapes`]). A group that clips by its members' overlap
+    /// ([`Self::clips_by_overlap`]) has one part for each visible member, and none when no member
+    /// is visible (it then clips to nothing). Anything else has one part, its shapes.
+    pub fn clip_parts(&self, text: Outliner) -> Vec<Vec<(BezPath, FillRule)>> {
+        self.clip_parts_with(ClipHooks { text, ..Default::default() })
+    }
+
+    fn clip_parts_with(&self, hooks: ClipHooks) -> Vec<Vec<(BezPath, FillRule)>> {
+        match &self.kind {
+            NodeKind::Group { clip: true, .. } if self.clips_by_overlap() => {
+                self.clipping_path().map(|c| c.clip_parts_with(hooks)).unwrap_or_default()
+            }
+            NodeKind::Group { children, clip: false } if self.clips_by_overlap() => {
+                children.iter().filter(|c| c.visible).map(|c| c.clip_shapes_with(hooks)).collect()
+            }
+            _ => vec![self.clip_shapes_with(hooks)],
+        }
+    }
+
+    /// [`Self::clip_shapes`] with everything `hooks` supplies.
+    fn push_clip_shapes(&self, hooks: ClipHooks, out: &mut Vec<(BezPath, FillRule)>) {
+        if hooks.reserve.is_some_and(|reserve| !reserve(0)) {
+            return;
+        }
         match &self.kind {
             NodeKind::Path { guide: true, .. } | NodeKind::RulerGuide { .. } | NodeKind::SymbolInstance { .. } => {}
             NodeKind::Path { path, rule, .. } => out.push((path.to_bezpath(), *rule)),
@@ -28,19 +115,19 @@ impl Node {
                 }
                 out.push((bp, *rule));
             }
-            NodeKind::Group { children, clip: true } => {
-                if let Some(c) = children.first() {
-                    c.push_clip_shapes(text, out);
+            NodeKind::Group { clip: true, .. } => {
+                if let Some(c) = self.clipping_path() {
+                    c.push_clip_shapes(hooks, out);
                 }
             }
             NodeKind::Group { children, .. } | NodeKind::Layer { children, .. } => {
                 for c in children.iter().skip(usize::from(self.extras().shaper.is_some())).filter(|c| c.visible) {
-                    c.push_clip_shapes(text, out);
+                    c.push_clip_shapes(hooks, out);
                 }
             }
             NodeKind::Text(_) => {
-                if let Some(o) = text.and_then(|f| f(self)) {
-                    o.push_clip_shapes(None, out);
+                if let Some(o) = hooks.text.and_then(|f| f(self)) {
+                    o.push_clip_shapes(ClipHooks { text: None, ..hooks }, out);
                 }
             }
             NodeKind::Image(im) => {
@@ -51,111 +138,859 @@ impl Node {
                 };
                 out.push((frame, FillRule::NonZero));
             }
-            NodeKind::PlacedDocument(p) => {
-                let frame = shapes::rectangle(p.natural()).transformed(p.xf);
-                out.push((frame.to_bezpath(), FillRule::NonZero));
-            }
+            NodeKind::PlacedDocument(p) => out.push((p.frame().to_bezpath(), FillRule::NonZero)),
             NodeKind::Blend { .. } | NodeKind::Envelope { .. } | NodeKind::Mesh(_) | NodeKind::Repeat(_) | NodeKind::Intertwine { .. } => {
-                crate::live::expand_deep(self, text).push_clip_shapes(text, out);
+                self.push_live_clip_shapes(hooks, out)
             }
+        }
+    }
+
+    /// A placed document as the path of its frame, which it clips by in a clipping path
+    /// ([`Self::clip_shapes`]): with its id, name, transparency and object effects, and without
+    /// fills and strokes, which a placed document does not paint there. `None` for other objects.
+    pub fn placed_frame(&self) -> Option<Node> {
+        let NodeKind::PlacedDocument(p) = &self.kind else { return None };
+        let mut frame = self.clone();
+        frame.kind = Node::path(self.id, p.frame(), Appearance::default()).kind;
+        frame.appearance.items.clear();
+        frame.appearance.contents_index = None;
+        frame.set_clipping_path(self.is_clipping_path());
+        Some(frame)
+    }
+
+    /// This object, a clipping path or art in one, with each placed document in it as a clip group of
+    /// its art, clipped to its frame, so it clips by the frames and still holds the art. The placed
+    /// document's effects are on it and on its frame, as they reshape both. Clip groups and live
+    /// objects in this object stay as they are, but for the marked copy of a raised member
+    /// ([`crate::NodeExtras::raised_copy`]), whose art changes as the member does. `None` when nothing
+    /// changes.
+    pub(crate) fn with_framed_placed_art(&self) -> Option<Node> {
+        if let NodeKind::PlacedDocument(p) = &self.kind {
+            let effects = self.appearance.effects.clone();
+            let mut frame = Node::path(self.id, p.frame(), Appearance { effects, ..Default::default() });
+            // The frame moves by the random shares that the document's id gives, under an id of its own.
+            crate::random_transform::settle_own(&mut frame);
+            frame.id = NodeId(0);
+            frame.set_clipping_path(true);
+            let children = vec![Arc::new(frame), Arc::new(self.clone())];
+            let mut framed = Node::new(NodeId(0), NodeKind::Group { children, clip: true });
+            framed.visible = self.visible;
+            let mode = self.extras().shape_mode;
+            if mode != Default::default() {
+                framed.extras_mut().shape_mode = mode;
+            }
+            return Some(framed);
+        }
+        if (self.clips() && !self.extras().raised_copy) || !matches!(self.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }) {
+            return None;
+        }
+        // The clipping path of a clip group is the area where the member is raised.
+        let area = self.clipping_path_index();
+        let mut out: Option<Node> = None;
+        for (i, c) in self.children().into_iter().flatten().enumerate().filter(|(i, _)| area != Some(*i)) {
+            if let Some(framed) = c.with_framed_placed_art()
+                && let Some(slot) = out.get_or_insert_with(|| self.clone()).children_mut().and_then(|ch| ch.get_mut(i))
+            {
+                *slot = Arc::new(framed);
+            }
+        }
+        out
+    }
+
+    /// This object, a clipping path or art in one, with each placed document that adds to its
+    /// region ([`Self::clip_shapes`]) as the path of its frame ([`Self::placed_frame`]), for code
+    /// that evaluates the object without knowing that it clips. A live object that holds a placed
+    /// document becomes the group of the art it clips by, with its effects; an envelope's type is
+    /// outlined by `text`. The placed documents in hidden members, in the source art of a Shaper
+    /// group and in the marked copies of raised members ([`crate::NodeExtras::raised_copy`]) add nothing
+    /// and become their frames last, with what is left of the budget that live art shares
+    /// ([`MAX_GENERATED`]). A copy then still draws what its member draws
+    /// ([`crate::intertwine::raised_runs`]). `None` when nothing changes.
+    pub fn with_placed_frames(&self, text: Outliner) -> Option<Node> {
+        let region = self.placed_frames_pass(text, true);
+        // One budget for all of these, however many copies the live art has made of them.
+        let rest = with_generation_budget(MAX_GENERATED, || region.as_ref().unwrap_or(self).placed_frames_pass(text, false));
+        rest.or(region)
+    }
+
+    /// One pass of [`Self::with_placed_frames`], over the members that add to the region alone when
+    /// `region_only` is set. In an object that takes its members as shapes, the copies of the raised
+    /// members of an Intertwine are marked ([`crate::intertwine::MarkRaised`]).
+    pub(crate) fn placed_frames_pass(&self, text: Outliner, region_only: bool) -> Option<Node> {
+        if let Some(frame) = self.placed_frame() {
+            return Some(frame);
+        }
+        if is_live(self) {
+            let mut placed = false;
+            self.walk(&mut |n| placed |= matches!(n.kind, NodeKind::PlacedDocument(_)));
+            return placed.then(|| expanded_with_placed_frames(self, text, region_only));
+        }
+        let clip = self.clipping_path_index();
+        // The art of a raised copy adds nothing to the region, but an operation compares it with its member.
+        let copied = !region_only && self.extras().raised_copy;
+        let only = clip.filter(|_| !copied);
+        let source = self.extras().shaper.is_some();
+        // A clip group clips by its clipping path, shown or hidden.
+        let shapes = |i: usize, c: &Node| clip.is_some() || (c.visible && !(source && i == 0));
+        let _marks = crate::intertwine::takes_shapes(self).then(crate::intertwine::MarkRaised::enter);
+        let mut out: Option<Node> = None;
+        for (i, c) in self.children().into_iter().flatten().enumerate().filter(|(i, _)| only.is_none_or(|clip| clip == *i)) {
+            if region_only && !shapes(i, c) {
+                continue;
+            }
+            if let Some(framed) = c.placed_frames_pass(text, region_only)
+                && let Some(slot) = out.get_or_insert_with(|| self.clone()).children_mut().and_then(|ch| ch.get_mut(i))
+            {
+                *slot = Arc::new(framed);
+            }
+        }
+        out
+    }
+
+    /// The shapes of live object `self`, evaluated one level at a time so that the live objects in
+    /// its art are evaluated only where they add to the region. All of them count against one
+    /// [`crate::live::MAX_GENERATED`]; one past it adds nothing
+    /// ([`crate::live::generation_refusals`]).
+    fn push_live_clip_shapes(&self, hooks: ClipHooks, out: &mut Vec<(BezPath, FillRule)>) {
+        // The effects of type apply to its bent glyphs, as they do where it paints: they go on a
+        // group of them. With Distort Appearance, `bent_effects` applies its geometry effects first.
+        let text = |n: &Node| {
+            let glyphs = hooks.text.and_then(|f| f(n))?;
+            Some(if n.appearance.effects.is_empty() { glyphs } else { Node::group(n.id, vec![Arc::new(glyphs)]) })
+        };
+        let live = Hooks {
+            outline: Some(&text),
+            // The shapes that type clips to are on the plane of type in perspective already.
+            on_plane: Some(&|_, _| true),
+            clipping: true,
+            appearance: hooks.bent_effects,
+            clip_appearance: hooks.bent_effects,
+            visible_appearance_only: true,
+            without_masks: true,
+            reserve: hooks.reserve,
+            takes_shapes: Some(crate::intertwine::takes_shapes),
+            ..Default::default()
+        };
+        with_generation_budget(MAX_GENERATED, || {
+            if let Some(art) = expanded_clip_group(self, live)
+                && hooks.reserve.is_none_or(|reserve| reserve(0))
+            {
+                let applied = hooks.live_effects.and_then(|f| f(&art));
+                applied.as_ref().unwrap_or(&art).push_clip_shapes(hooks, out);
+            }
+        });
+    }
+
+    /// The box of the region this object clips to as the clipping path of a clip group: the union of
+    /// the boxes `measure` gives the objects that supply its shapes ([`Self::clip_shapes`]). `None`
+    /// when nothing does, as for a clipping path of symbol instances alone. A live object that clips
+    /// only in part ([`Self::clips_in_part`]) is measured by the shapes it clips by.
+    pub(crate) fn clip_shapes_box(&self, measure: &dyn Fn(&Node) -> Option<Rect>) -> Option<Rect> {
+        self.union_of_clip_sources(&|n| match n.evaluated_clip() {
+            Some(shapes) => shapes.sources.iter().fold(None, |acc, n| craft_geom::union_opt(acc, measure(n))),
+            None => measure(n),
+        })
+    }
+
+    /// [`Self::clip_shapes_box`] of the geometric boxes `measure` gives. The shapes of the live
+    /// objects that clip only in part have theirs measured already.
+    pub(super) fn clip_geometric_box(&self, measure: &dyn Fn(&Node) -> Option<Rect>) -> Option<Rect> {
+        self.union_of_clip_sources(&|n| match n.evaluated_clip() {
+            Some(shapes) => shapes.bounds,
+            None => measure(n),
+        })
+    }
+
+    /// The union of the boxes `measure` gives the objects that supply the shapes this object clips to.
+    fn union_of_clip_sources(&self, measure: &dyn Fn(&Node) -> Option<Rect>) -> Option<Rect> {
+        match self.clip_sources() {
+            Some(sources) => sources.into_iter().fold(None, |acc, n| craft_geom::union_opt(acc, measure(n))),
+            None if self.has_clip_shapes() => measure(self),
+            None => None,
+        }
+    }
+
+    /// The objects in this group or layer that supply the shapes it clips to
+    /// ([`Self::clip_shapes`]), at any depth of the groups and layers in it. `None` for any other
+    /// object, which supplies its own.
+    pub(crate) fn clip_sources(&self) -> Option<Vec<&Arc<Node>>> {
+        fn push<'a>(holder: &'a Node, out: &mut Vec<&'a Arc<Node>>) {
+            for c in holder.clip_members() {
+                if matches!(c.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }) {
+                    push(c, out);
+                } else if c.has_clip_shapes() {
+                    out.push(c);
+                }
+            }
+        }
+        matches!(self.kind, NodeKind::Group { .. } | NodeKind::Layer { .. }).then(|| {
+            let mut out = vec![];
+            push(self, &mut out);
+            out
+        })
+    }
+
+    /// The objects that a walk over art measures in place of this object when it is the clipping path
+    /// of a clip group: the members of a group or layer that supply its shapes
+    /// ([`Self::clip_shapes`]), at any depth, or this object itself. A nested clip group is given
+    /// whole, to be measured by its own clipping path. None when nothing clips: the clipped art is
+    /// then hidden. For a group that clips by its members' overlap ([`Self::clips_by_overlap`]) these
+    /// are the objects of every member, not their overlap.
+    pub fn clip_objects(self: &Arc<Self>) -> Vec<&Arc<Node>> {
+        if matches!(self.kind, NodeKind::Group { clip: true, .. }) {
+            return vec![self];
+        }
+        match self.clip_sources() {
+            Some(sources) => sources,
+            None if !self.has_clip_shapes() => vec![],
+            None => vec![self],
+        }
+    }
+
+    /// The members of this group or layer that shape the region it clips to: the visible ones after
+    /// a Shaper group's source art, or a clip group's clipping path, shown or hidden. None for other
+    /// objects.
+    fn clip_members(&self) -> impl Iterator<Item = &Arc<Node>> {
+        let members: &[Arc<Node>] = match &self.kind {
+            NodeKind::Group { clip: true, .. } => self.clipping_path().map(std::slice::from_ref).unwrap_or_default(),
+            NodeKind::Group { children, .. } | NodeKind::Layer { children, .. } => {
+                children.get(usize::from(self.extras().shaper.is_some())..).unwrap_or_default()
+            }
+            _ => &[],
+        };
+        let nested = matches!(self.kind, NodeKind::Group { clip: true, .. });
+        members.iter().filter(move |c| nested || c.visible)
+    }
+
+    /// Whether this object supplies a shape to the region it clips to ([`Self::clip_shapes`]).
+    /// Guides, symbol instances and the hidden objects in a live object supply none. Live objects
+    /// can also supply generated shapes.
+    pub fn has_clip_shapes(&self) -> bool {
+        let any = |nodes: &[Arc<Node>]| nodes.iter().any(|c| c.visible && c.has_clip_shapes());
+        match &self.kind {
+            NodeKind::Path { guide: true, .. } | NodeKind::RulerGuide { .. } | NodeKind::SymbolInstance { .. } => false,
+            NodeKind::Group { .. } | NodeKind::Layer { .. } => self.clip_members().any(|c| c.has_clip_shapes()),
+            // Blend steps can generate ordinary paths from guides and show hidden members.
+            NodeKind::Blend { children, .. } => children.len() > 1 || any(children),
+            NodeKind::Envelope { content, .. } => any(content),
+            NodeKind::Intertwine { children } => {
+                any(children) || children.iter().any(|c| c.visible && crate::intertwine::tier_areas(c).next().is_some())
+            }
+            // A clipped Repeater clips to its boundary.
+            NodeKind::Repeat(r) => any(r.repeated()) || matches!(&r.kind, crate::RepeatKind::Repeater(g) if g.clipped),
+            _ => true,
         }
     }
 
     /// The region this object clips to as one path and fill rule ([`Self::clip_shapes`]), shared
     /// by the renderer and the SVG and PDF writers so every output clips alike. One shape keeps its
-    /// own rule; several are united by `unite` (filled non-zero). `None` when there is nothing to
-    /// clip by: the clipped art is then hidden.
-    pub fn clip_outline(&self, text: Outliner, unite: Uniter) -> Option<(BezPath, FillRule)> {
-        let mut shapes = self.clip_shapes(text);
-        match shapes.len() {
+    /// own rule; several are united by `unite` (filled non-zero). A group that clips by its
+    /// members' overlap ([`Self::clip_parts`]) has each member's shapes united that way, and the
+    /// members' regions intersected by `intersect` (filled non-zero). `None` when there is nothing
+    /// to clip by, members that do not overlap included: the clipped art is then hidden.
+    pub fn clip_outline(&self, text: Outliner, unite: Uniter, intersect: Intersector) -> Option<(BezPath, FillRule)> {
+        self.clip_outline_with(ClipHooks { text, ..Default::default() }, unite, intersect)
+    }
+
+    /// [`Self::clip_outline`] with everything `hooks` supplies: the geometry effects in the live
+    /// objects it clips by can reshape the region too.
+    pub fn clip_outline_with(&self, hooks: ClipHooks, unite: Uniter, intersect: Intersector) -> Option<(BezPath, FillRule)> {
+        let one = |mut shapes: Vec<(BezPath, FillRule)>| match shapes.len() {
             0 => None,
             1 => shapes.pop(),
             _ => Some((unite(&shapes), FillRule::NonZero)),
+        };
+        let mut parts = self.clip_parts_with(hooks);
+        if hooks.reserve.is_some_and(|reserve| !reserve(0)) {
+            return None;
         }
+        if parts.len() == 1 {
+            return parts.pop().and_then(one);
+        }
+        let regions = parts.into_iter().map(one).collect::<Option<Vec<_>>>()?;
+        if regions.is_empty() {
+            return None;
+        }
+        let overlap = intersect(&regions);
+        (!overlap.elements().is_empty()).then_some((overlap, FillRule::NonZero))
     }
 
     /// What this object paints as the clipping path of a clip group, shared by the renderer and
     /// the SVG and PDF writers: its fills, painted behind the clipped art, and its strokes, painted
     /// over it (unclipped). Each part is this object keeping only those appearance items (type:
-    /// also only its characters' fills or strokes); `None` where it paints nothing, as right after
-    /// Make Clipping Mask. Only paths, compound paths and type paint as clipping paths, and so does
-    /// a group of the pieces a clipping path's fills and strokes draw ([`crate::NodeExtras::clip_pieces`]),
-    /// even after effects around it split or copy those pieces into groups: each part is then that
-    /// group keeping only the pieces of those fills or strokes.
+    /// also only its characters' fills or strokes). The fills keep the strokes as hidden strokes
+    /// when Outline Stroke, Warp, or Twist measures them. A type path is returned
+    /// separately as background artwork, outside the glyph clip, when a fill or stroke of it paints or
+    /// its Crop Marks draw around it. `None` where it paints nothing, as right after Make Clipping
+    /// Mask. When a Transform effect of the object, or of a fill or stroke
+    /// that paints, scales strokes or moves patterns, the parts are ordinary art, without the mark of
+    /// a clipping path, so the effect draws them as it draws any path. Only paths, compound paths and
+    /// type paint as clipping paths, and so does a group of the pieces a clipping path's fills and
+    /// strokes draw ([`crate::NodeExtras::clip_pieces`]), even after effects around it split or copy
+    /// those pieces into groups: each part is then that group keeping only the pieces of those fills
+    /// or strokes. Type in such a group paints its own parts there, as it does as a clipping path. No
+    /// part has the object's text wrap options, which go with the region it clips to.
+    /// The parts of type leave out a Pathfinder effect that would combine their letters
+    /// ([`Self::combines_letters`]). A stroke of no weight paints when an effect of its own creates
+    /// pixels without painted input ([`crate::AppearanceItem::paints_without_input`]). Visible Crop
+    /// Marks of a path, compound path, type or group of pieces draw over the clipped art too: with its
+    /// strokes, or alone when none paints. Those of a group go around all its pieces.
     pub fn clip_paint(&self) -> ClipPaint {
-        use crate::appearance::AppearanceItem;
-        let item = |fill: bool, i: &AppearanceItem| match i {
-            AppearanceItem::Fill(f) => fill && f.visible && !f.paint.is_none(),
-            AppearanceItem::Stroke(s) => !fill && s.visible && !s.paint.is_none() && s.width > 0.0,
-        };
+        self.clip_paint_on(false)
+    }
+
+    /// [`Self::clip_paint`]. In a document separated for one plate (`plate`), an overprinting fill or
+    /// stroke without a paint counts as one that paints: it puts no ink on that plate
+    /// ([`crate::PatternDef::stand_in_paint`]).
+    pub(crate) fn clip_paint_on(&self, plate: bool) -> ClipPaint {
         if matches!(self.kind, NodeKind::Group { clip: false, .. }) && self.extras().clip_pieces {
-            let part = |fill: bool| {
-                let mut paints = false;
-                let mut n = pieces_of(self, fill, &|i| item(fill, i), &mut paints)?;
-                n.extras_mut().clip_pieces = false;
-                paints.then_some(n)
-            };
-            return ClipPaint { fill: part(true), stroke: part(false) };
-        }
-        let runs = match &self.kind {
-            NodeKind::Path { guide: false, .. } | NodeKind::Compound { .. } => None,
-            NodeKind::Text(t) => Some(&t.runs),
-            _ => return ClipPaint::default(),
-        };
-        let paints = |fill: bool| {
-            let item = |i: &AppearanceItem| item(fill, i);
-            let run = |r: &crate::text::TextRun| if fill { !r.style.fill.is_none() } else { !r.style.stroke.is_none() && r.style.stroke_width > 0.0 };
-            self.appearance.items.iter().any(item) || runs.is_some_and(|rs| rs.iter().any(run))
-        };
-        let part = |fill: bool| {
-            paints(fill).then(|| {
-                let mut n = self.clone();
-                for i in (0..n.appearance.items.len()).rev() {
-                    if matches!(n.appearance.items[i], AppearanceItem::Fill(_)) != fill {
-                        n.appearance.remove_item(i);
-                    }
+            let strokes = self.clip_part_paints(false, plate);
+            let stroke = if strokes { pieces_of(self, false, plate, false) } else { marks_of(self, false, false) }.map(pieces_as_art);
+            let fill = self.clip_part_paints(true, plate).then(|| pieces_of(self, true, plate, false)).flatten().map(pieces_as_art);
+            let background = backgrounds_of(self, plate).map(pieces_as_art).map(|mut n| {
+                if fill.is_some() || stroke.is_some() {
+                    n.name = None;
+                    n.extras_mut().attrs = None;
                 }
-                if let NodeKind::Text(t) = &mut n.kind {
-                    for r in &mut t.runs {
-                        *(if fill { &mut r.style.stroke } else { &mut r.style.fill }) = vectorcraft_color::Paint::None;
-                    }
+                n
+            });
+            return ClipPaint { background, fill, stroke };
+        }
+        if !matches!(self.kind, NodeKind::Path { guide: false, .. } | NodeKind::Compound { .. } | NodeKind::Text(_)) {
+            return ClipPaint::default();
+        }
+        let item = |fill: bool, i: &crate::appearance::AppearanceItem| item_paints(fill, i, plate);
+        let as_art =
+            transforms_paint(&self.appearance.effects) || self.appearance.items.iter().any(|i| item(i.is_fill(), i) && transforms_paint(i.effects()));
+        let part = |fill: bool| {
+            self.clip_part_paints(fill, plate).then(|| {
+                let mut n = if fill { self.only_fills() } else { self.only_strokes() };
+                if as_art {
+                    n.set_clipping_path(false);
+                }
+                if n.extras().wrap.is_some() {
+                    n.extras_mut().wrap = None;
+                }
+                // Type clips by all its letters, so its paint is not combined either, also once it is art
+                // of its own without the mark of a clipping path.
+                if n.would_combine_letters() {
+                    n.appearance.effects = n.appearance.effects_on_art();
+                }
+                if fill {
+                    remove_visible_crop_marks(&mut n);
                 }
                 n
             })
         };
-        ClipPaint { fill: part(true), stroke: part(false) }
+        let (fill, stroke) = (part(true), part(false).or_else(|| self.clip_marks(as_art, false)));
+        let draws = |n: &Node| {
+            n.appearance.has_crop_marks()
+                || effects_leave_pixels(&n.appearance.effects, true)
+                || n.appearance.items.iter().any(|i| item(i.is_fill(), i))
+        };
+        let background = self.type_path_shape().filter(|frame| self.visible && draws(frame)).map(|mut frame| {
+            if !self.effects_on_pieces().is_empty() {
+                let mut outer = Node::group(self.id, vec![std::sync::Arc::new(frame)]);
+                outer.take_effects_on_pieces(self);
+                // The type's own Crop Marks draw once, over the clipped art.
+                if stroke.as_ref().is_some_and(|s| s.appearance.has_crop_marks()) {
+                    remove_visible_crop_marks(&mut outer);
+                }
+                frame = outer;
+            }
+            frame.visible = self.visible;
+            frame.opacity = self.opacity;
+            frame.blend = self.blend;
+            frame.isolate = self.isolate;
+            frame.knockout_shape = self.knockout_shape;
+            frame.locked = self.locked;
+            frame.extras_mut().mask = self.extras().mask.clone();
+            // With no character artwork, this is the only surviving owner of the
+            // source identity, including after geometry baking gives pieces fresh ids.
+            if fill.is_none() && stroke.is_none() {
+                frame.name = self.name.clone();
+                frame.extras_mut().attrs = self.extras().attrs.clone();
+                frame.extras_mut().slice = self.slice_for_art();
+            }
+            frame
+        });
+        ClipPaint { background, fill, stroke }
+    }
+
+    /// The `stroke` part of [`Self::clip_paint`] of a path, compound path or type with visible Crop
+    /// Marks and no stroke that paints: an object that draws only the marks, where an object that does
+    /// not clip has them. It keeps the effects that change the shape of this one, as marks listed after
+    /// a Transform effect that makes copies go around the copies. Type uses its visual box, including
+    /// the reach of its type path's paint, and so does a path or compound path with a stroke that paints,
+    /// which [`Self::clip_crop_marks`] leaves out. With `as_art`, it is ordinary art without the mark of a
+    /// clipping path. With `boxed`, for the marks of a group around this object to go around, it is there
+    /// without visible Crop Marks too, and of an image or another object that clips by its frame or its
+    /// art, the visual box. `None` for a guide or symbol instance, which clip nothing, for another object
+    /// without visible Crop Marks, and for type without a box or where the shapes of the art are taken
+    /// ([`crate::marks::MarkedFramesLeftOut`]).
+    fn clip_marks(&self, as_art: bool, boxed: bool) -> Option<Node> {
+        let shape = matches!(self.kind, NodeKind::Path { .. } | NodeKind::Compound { .. });
+        let is_type = matches!(self.kind, NodeKind::Text(_));
+        let marked = (shape || is_type) && self.appearance.has_crop_marks();
+        let clips = !matches!(self.kind, NodeKind::Path { guide: true, .. } | NodeKind::RulerGuide { .. } | NodeKind::SymbolInstance { .. });
+        if !clips || !(boxed || marked) {
+            return None;
+        }
+        let mut n = self.only_strokes();
+        if !shape || self.strokes_as_clip() {
+            if is_type && crate::marks::MarkedFramesLeftOut::on() {
+                return None;
+            }
+            if matches!(&self.kind, NodeKind::Text(t) if t.runs.iter().any(|r| r.inline.is_some())) {
+                n.extras_mut().marks_around = Some(std::sync::Arc::new(self.clone()));
+            }
+            let frame = shapes::rectangle(self.visual_bounds()?);
+            n.kind = Node::path(self.id, frame, Appearance::default()).kind;
+            n.appearance.items.clear();
+            n.appearance.contents_index = None;
+            // The box has the perspective already.
+            if n.extras().perspective.is_some() {
+                n.extras_mut().perspective = None;
+            }
+        }
+        keep_marks_and_shape(&mut n);
+        n.set_clipping_path(self.is_clipping_path() && !as_art);
+        if n.extras().wrap.is_some() {
+            n.extras_mut().wrap = None;
+        }
+        Some(n)
+    }
+
+    /// The visible Crop Marks that [`Self::clip_paint`] draws over the clipped art, without the strokes
+    /// there: all that a group of a clipping path's pieces draws over the art when it has no region to
+    /// clip to. They go around what the strokes paint too. `None` when there are none.
+    pub fn clip_crop_marks(&self) -> Option<Node> {
+        if matches!(self.kind, NodeKind::Group { .. }) {
+            return self.extras().clip_pieces.then(|| marks_of(self, false, true)).flatten().map(pieces_as_art);
+        }
+        self.clip_marks(false, false)
+    }
+
+    /// Whether this object paints a fill or a stroke as the clipping path of a clip group: whether
+    /// [`Self::clip_paint`] gives a `fill` or a `stroke` for more than its Crop Marks, without copying
+    /// the object.
+    pub fn paints_as_clip(&self) -> bool {
+        self.clip_part_paints(true, false) || self.strokes_as_clip()
+    }
+
+    /// Whether a stroke of this object paints as the clipping path of a clip group. The `stroke` that
+    /// [`Self::clip_paint`] gives can also hold Crop Marks alone.
+    pub fn strokes_as_clip(&self) -> bool {
+        self.clip_part_paints(false, false)
+    }
+
+    /// Whether this object, one of the pieces of a clipping path
+    /// ([`crate::NodeExtras::clip_pieces`]), is in the part that [`Self::clip_paint`] paints over the
+    /// clipped art and paints strokes there.
+    pub(crate) fn paints_strokes_as_piece(&self) -> bool {
+        pieces_paint(self, false, false)
+    }
+
+    /// Whether [`Self::clip_paint_on`] gives the part of this object's fills (`fill`) or of its strokes.
+    fn clip_part_paints(&self, fill: bool, plate: bool) -> bool {
+        let items = || self.appearance.items.iter().any(|i| item_paints(fill, i, plate));
+        match &self.kind {
+            NodeKind::Group { clip: false, .. } => self.extras().clip_pieces && pieces_paint(self, fill, plate),
+            NodeKind::Path { guide: false, .. } | NodeKind::Compound { .. } => items(),
+            NodeKind::Text(t) => {
+                let run =
+                    |r: &crate::text::TextRun| if fill { !r.style.fill.is_none() } else { !r.style.stroke.is_none() && r.style.stroke_width > 0.0 };
+                items() || t.runs.iter().any(run)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether this object clips as type does as a clipping path, with frames or type paths that paint
+    /// behind the clipped art ([`ClipPaint::background`]) and characters that become outlines: type,
+    /// or a group of a clipping path's pieces ([`crate::NodeExtras::clip_pieces`]) that holds type,
+    /// such as the frames of one story.
+    pub fn clips_as_type(&self) -> bool {
+        match &self.kind {
+            NodeKind::Text(_) => true,
+            NodeKind::Group { clip: false, .. } => self.extras().clip_pieces && holds_type(self),
+            _ => false,
+        }
+    }
+
+    /// This path, compound path or type with only its fills: without its strokes, its characters'
+    /// strokes and its type path. When a visible Outline Stroke effect of the object or of a fill
+    /// takes its settings from the strokes, they stay as hidden strokes without effects, and the
+    /// characters keep the weight of their strokes for it
+    /// ([`crate::NodeExtras::hidden_text_strokes`]). Warps and Twists of the object that use stroke
+    /// bounds keep the painted strokes and those weights for measurement in the same way. Type placed
+    /// unevenly keeps neither: Outline Stroke outlines a 1 pt stroke there, and stroke bounds take in
+    /// no strokes, as for the region the type clips to.
+    pub fn only_fills(&self) -> Node {
+        use crate::appearance::AppearanceItem;
+        let outlines = |effects: &[crate::Effect]| effects.iter().any(|e| e.visible && e.id == "path.outlineStroke");
+        let even = !matches!(&self.kind, NodeKind::Text(t) if !crate::text::is_similarity(t.xf));
+        let of_object = even && outlines(&self.appearance.effects);
+        let keep = of_object || even && self.appearance.items.iter().any(|i| i.is_fill() && outlines(i.effects()));
+        let measured = |e: &crate::Effect| (e.id == "distort.twist" || e.id.starts_with("warp.")) && e.params["strokeBounds"].as_bool() == Some(true);
+        let measures_strokes = even && self.appearance.effects.iter().any(|e| e.visible && measured(e));
+        let mut n = self.clone();
+        for i in (0..n.appearance.items.len()).rev() {
+            let AppearanceItem::Stroke(s) = &mut n.appearance.items[i] else { continue };
+            s.measure_in_clip_fill |= measures_strokes && s.visible && s.opacity > 0.0 && s.width > 0.0 && !s.paint.is_none();
+            if keep || s.measure_in_clip_fill {
+                s.visible = false;
+                s.plate_source = None;
+                s.effects.clear();
+            } else {
+                n.appearance.remove_item(i);
+            }
+        }
+        // The fills of type that has them already keep the weights they have.
+        let kept = self.extras().hidden_text_strokes;
+        let mut weights = false;
+        if let NodeKind::Text(t) = &mut n.kind {
+            t.type_path_paint = None;
+            weights = (of_object || measures_strokes) && !kept && t.runs.iter().any(|r| r.style.has_stroke());
+            for r in &mut t.runs {
+                if weights && !r.style.has_stroke() {
+                    r.style.stroke_width = 0.0;
+                }
+                r.style.stroke = vectorcraft_color::Paint::None;
+                r.style.stroke_plate_source = None;
+            }
+        }
+        if weights {
+            n.extras_mut().hidden_text_strokes = true;
+        }
+        n
+    }
+
+    /// This path, compound path or type with only its strokes: without its fills, its characters'
+    /// fills and its type path.
+    pub fn only_strokes(&self) -> Node {
+        let mut n = self.clone();
+        for i in (0..n.appearance.items.len()).rev() {
+            if n.appearance.items[i].is_fill() {
+                n.appearance.remove_item(i);
+            }
+        }
+        if let NodeKind::Text(t) = &mut n.kind {
+            t.type_path_paint = None;
+            for r in &mut t.runs {
+                r.style.fill = vectorcraft_color::Paint::None;
+                r.style.fill_plate_source = None;
+            }
+        }
+        n
+    }
+}
+
+/// Whether `item` is a fill (`fill`) or a stroke (not `fill`) that paints. On a plate (`plate`,
+/// [`Node::clip_paint_on`]) one that overprints without a paint does too. A stroke of no weight paints
+/// when an effect of its own creates pixels without painted input
+/// ([`crate::AppearanceItem::paints_without_input`]).
+fn item_paints(fill: bool, item: &crate::appearance::AppearanceItem, plate: bool) -> bool {
+    use crate::appearance::AppearanceItem;
+    match item {
+        AppearanceItem::Fill(f) => fill && f.visible && (!f.paint.is_none() || (plate && f.overprint)),
+        AppearanceItem::Stroke(s) => {
+            !fill && (s.visible && (!s.paint.is_none() || (plate && s.overprint)) && s.width > 0.0 || item.paints_without_input())
+        }
+    }
+}
+
+/// Whether one of the pieces that [`pieces_of`] keeps of `n` paints.
+fn pieces_paint(n: &Node, fill: bool, plate: bool) -> bool {
+    match &n.kind {
+        NodeKind::Group { children, clip: false } => children.iter().any(|c| pieces_paint(c, fill, plate)),
+        NodeKind::Text(_) => n.clip_part_paints(fill, plate),
+        _ => n.appearance.items.iter().any(|i| item_paints(fill, i, plate)),
+    }
+}
+
+/// Do `effects` hold a visible Transform effect with Transform Patterns or Scale Strokes & Effects on?
+fn transforms_paint(effects: &[crate::Effect]) -> bool {
+    let on = |v: &serde_json::Value| v.as_bool().unwrap_or_else(|| v.as_f64().is_some_and(|v| v != 0.0));
+    effects.iter().any(|e| e.visible && e.id == "distort.transform" && ["patterns", "strokes"].iter().any(|k| e.params.get(k).is_some_and(on)))
+}
+
+/// Is `id` that of an effect, built in or of a plug-in, that changes the shape of an object and does not
+/// paint?
+fn reshapes_path(id: &str) -> bool {
+    crate::overprint::reshapes_only(id) || crate::hit::plugin_reshapes(id)
+}
+
+/// Is `n` type, or a plain group that holds some at any depth?
+fn holds_type(n: &Node) -> bool {
+    match &n.kind {
+        NodeKind::Text(_) => true,
+        NodeKind::Group { children, clip: false } => children.iter().any(|c| holds_type(c)),
+        _ => false,
+    }
+}
+
+/// Part `n` of a group of a clipping path's pieces as an ordinary group, without the text wrap options.
+fn pieces_as_art(mut n: Node) -> Node {
+    n.extras_mut().clip_pieces = false;
+    n.extras_mut().wrap = None;
+    n
+}
+
+/// Is `n` a shown path, compound path or type with visible Crop Marks?
+fn is_marked_piece(n: &Node) -> bool {
+    n.visible
+        && matches!(n.kind, NodeKind::Path { guide: false, .. } | NodeKind::Compound { .. } | NodeKind::Text(_))
+        && n.appearance.has_crop_marks()
+}
+
+/// Remove the object's visible Crop Marks.
+fn remove_visible_crop_marks(n: &mut Node) {
+    n.appearance.effects.retain(|e| !e.visible || e.id != crate::marks::CROP_MARKS);
+}
+
+/// Group `n` with `kept` in place of its members; `None` without any.
+fn with_members(n: &Node, kept: Vec<Arc<Node>>) -> Option<Node> {
+    if kept.is_empty() {
+        return None;
+    }
+    let mut m = n.clone();
+    if let Some(ch) = m.children_mut() {
+        *ch = kept;
+    }
+    Some(m)
+}
+
+/// `n`, a group of a clipping path's pieces or one of them, keeping only what the type in it paints
+/// behind the glyph clip ([`ClipPaint::background`]); `None` when it holds no shown type that does. The
+/// visible Crop Marks of a group are not here but over the clipped art ([`marks_of`]).
+fn backgrounds_of(n: &Node, plate: bool) -> Option<Node> {
+    match &n.kind {
+        _ if !n.visible => None,
+        NodeKind::Text(_) => n.clip_paint_on(plate).background,
+        NodeKind::Group { children, clip: false } => {
+            let mut group = with_members(n, children.iter().filter_map(|c| backgrounds_of(c, plate).map(Arc::new)).collect())?;
+            remove_visible_crop_marks(&mut group);
+            Some(group)
+        }
+        _ => None,
+    }
+}
+
+/// `n`, a group of a clipping path's pieces or one of them, with only its visible Crop Marks and the
+/// effects that change its shape ([`Node::clip_marks`]). The marks of a group go around all its shown
+/// pieces, so with them, or `boxed` for those of a group around `n`, it holds the pieces without marks
+/// too, unpainted. A group in which only pieces have marks keeps its other effects on them, but for
+/// those that paint without painted input, unless `alone` is set. The group's fills and strokes are
+/// left out, as they would paint the shapes of the pieces.
+fn marks_of(n: &Node, boxed: bool, alone: bool) -> Option<Node> {
+    if !n.visible {
+        return None;
+    }
+    let NodeKind::Group { children, clip: false } = &n.kind else { return n.clip_marks(false, boxed) };
+    let boxed = boxed || n.appearance.has_crop_marks();
+    let mut group = with_members(n, children.iter().filter_map(|c| marks_of(c, boxed, alone).map(Arc::new)).collect())?;
+    group.appearance.items.clear();
+    group.appearance.contents_index = None;
+    if boxed || alone {
+        keep_marks_and_shape(&mut group);
+    } else {
+        group.appearance.effects.retain(|e| !effects_leave_pixels(std::slice::from_ref(e), true));
+    }
+    Some(group)
+}
+
+/// Whether a shown piece of `n`, a group of a clipping path's pieces or one of them, paints in the
+/// stroke pass.
+fn shown_strokes_paint(n: &Node, plate: bool) -> bool {
+    n.visible
+        && match &n.kind {
+            NodeKind::Group { children, clip: false } => children.iter().any(|c| shown_strokes_paint(c, plate)),
+            _ => pieces_paint(n, false, plate),
+        }
+}
+
+/// Whether `n`, a member of a group of a clipping path's pieces, is or holds a shown piece or group
+/// that is in the stroke pass for its visible Crop Marks alone.
+fn holds_marks_alone(n: &Node, plate: bool) -> bool {
+    n.visible
+        && match &n.kind {
+            NodeKind::Group { children, clip: false } => {
+                n.appearance.has_crop_marks() && !shown_strokes_paint(n, plate) || children.iter().any(|c| holds_marks_alone(c, plate))
+            }
+            _ => is_marked_piece(n) && !pieces_paint(n, false, plate),
+        }
+}
+
+/// Leave object `n` only its Crop Marks and the effects that change its shape.
+fn keep_marks_and_shape(n: &mut Node) {
+    n.appearance.effects.retain(|e| e.id == crate::marks::CROP_MARKS || reshapes_path(&e.id));
+}
+
+/// Apply the group's fills and strokes only to members that paint in the stroke pass. The outer
+/// group keeps the effects and transparency and includes the unpainted members for Crop Marks.
+/// Split nested plain groups into painted members and boxes. A nested group stays whole when it
+/// has visible Crop Marks of its own or a visible effect that changes its shape, so its marks and
+/// bounds-relative effects use the bounds of all its members.
+fn keep_paint_inside_marks(group: &mut Node, plate: bool) {
+    let NodeKind::Group { children, .. } = &mut group.kind else { return };
+    if group.appearance.items.is_empty() {
+        return;
+    }
+    let mut painted = vec![];
+    let mut boxes = vec![];
+    for child in std::mem::take(children) {
+        split_marks_member(child, plate, &mut painted, &mut boxes);
+    }
+    *children = boxes;
+    let items = std::mem::take(&mut group.appearance.items);
+    let contents_index = group.appearance.contents_index.take();
+    if !painted.is_empty() {
+        let mut inner = Node::group(group.id, painted);
+        inner.appearance.items = items;
+        inner.appearance.contents_index = contents_index;
+        children.insert(0, Arc::new(inner));
+    }
+}
+
+/// Put member `n` of a group with Crop Marks in `painted` when it paints in the stroke pass and in
+/// `boxes` when it is there for the marks. Split a nested plain group between the two unless it
+/// has visible Crop Marks of its own or a visible effect that changes its shape.
+fn split_marks_member(n: Arc<Node>, plate: bool, painted: &mut Vec<Arc<Node>>, boxes: &mut Vec<Arc<Node>>) {
+    if let NodeKind::Group { children, clip: false } = &n.kind
+        && !n.appearance.has_crop_marks()
+        && !n.appearance.effects.iter().any(|e| reshapes_path(&e.id) && e.visible)
+    {
+        let mut painted_members = vec![];
+        let mut box_members = vec![];
+        for child in children {
+            split_marks_member(Arc::clone(child), plate, &mut painted_members, &mut box_members);
+        }
+        if let Some(group) = with_members(&n, painted_members) {
+            painted.push(Arc::new(group));
+        }
+        if let Some(mut group) = with_members(&n, box_members) {
+            group.appearance.items.clear();
+            group.appearance.contents_index = None;
+            keep_marks_and_shape(&mut group);
+            boxes.push(Arc::new(group));
+        }
+    } else if pieces_paint(&n, false, plate) {
+        painted.push(n);
+    } else {
+        boxes.push(n);
     }
 }
 
 /// `n`, a group of a clipping path's pieces or one of them, keeping only the pieces of its fills
 /// (`fill`) or of its strokes, at every depth of the groups an effect put them in; `None` when it
-/// holds none. `paints` is set when one of the kept fills or strokes paints.
-fn pieces_of(n: &Node, fill: bool, paints_item: &dyn Fn(&crate::appearance::AppearanceItem) -> bool, paints: &mut bool) -> Option<Node> {
+/// holds none. Type keeps its own fills or strokes ([`Node::clip_paint_on`] with `plate`). A hidden
+/// stroke beside a fill, whose width an effect around the pieces takes, makes no piece of a stroke. A
+/// piece without a stroke that paints gives its visible Crop Marks ([`Node::clip_marks`]). The visible
+/// Crop Marks of a group are with the strokes alone. When `boxed` is set for its members, hidden
+/// members are left out and shown members without a stroke that paints supply unpainted bounds.
+/// The group's fills and strokes apply only to the painting members. A member that draws in the
+/// opposite pass keeps only the rows for this pass.
+fn pieces_of(n: &Node, fill: bool, plate: bool, boxed: bool) -> Option<Node> {
     use crate::appearance::AppearanceItem;
-    if let NodeKind::Group { children, clip: false } = &n.kind {
-        let kept: Vec<_> = children.iter().filter_map(|c| pieces_of(c, fill, paints_item, paints).map(std::sync::Arc::new)).collect();
-        if kept.is_empty() {
-            return None;
-        }
-        let mut m = n.clone();
-        if let Some(ch) = m.children_mut() {
-            *ch = kept;
-        }
-        return Some(m);
-    }
-    let items = &n.appearance.items;
-    if !items.iter().any(|i| matches!(i, AppearanceItem::Fill(_)) == fill) {
+    if !fill && boxed && !n.visible {
         return None;
     }
-    *paints |= items.iter().any(paints_item);
-    Some(n.clone())
+    let boxed = boxed && n.visible;
+    match &n.kind {
+        NodeKind::Group { children, clip: false } => {
+            return group_pieces_of(n, children, (fill, plate, boxed || n.visible && n.appearance.has_crop_marks()));
+        }
+        NodeKind::Text(_) => {
+            let own = n.clip_paint_on(plate);
+            return if fill { own.fill } else { own.stroke.or_else(|| n.clip_marks(false, boxed)) };
+        }
+        _ => {}
+    }
+    let items = &n.appearance.items;
+    if !fill
+        && (boxed || is_marked_piece(n))
+        && !items.iter().any(|i| item_paints(false, i, plate))
+        && let Some(marks) = n.clip_marks(false, boxed)
+    {
+        return Some(marks);
+    }
+    let filled = items.iter().any(AppearanceItem::is_fill);
+    let held = |i: &AppearanceItem| match i {
+        AppearanceItem::Fill(_) => fill,
+        AppearanceItem::Stroke(s) => !fill && (s.visible || !filled),
+    };
+    if !items.iter().any(held) {
+        return None;
+    }
+    let drawn = |i: &AppearanceItem| match i {
+        AppearanceItem::Fill(f) => f.visible && (!f.paint.is_none() || (plate && f.overprint)),
+        AppearanceItem::Stroke(s) => s.visible && (!s.paint.is_none() || (plate && s.overprint)),
+    };
+    let opposite_draws = items.iter().any(|i| i.is_fill() != fill && drawn(i));
+    let mut piece = match (opposite_draws, fill) {
+        (false, _) => n.clone(),
+        (true, true) => n.only_fills(),
+        (true, false) => n.only_strokes(),
+    };
+    if fill && is_marked_piece(n) {
+        remove_visible_crop_marks(&mut piece);
+    }
+    Some(piece)
+}
+
+/// [`pieces_of`] of group `n` with `children`, for its `fill`, `plate` and `boxed`. In the stroke pass, a
+/// group in which no shown piece paints is there for Crop Marks alone ([`marks_of`]), without the effects
+/// that would paint over the clipped art, and the group's own fills and strokes leave out the members
+/// that are there for marks.
+fn group_pieces_of(n: &Node, children: &[Arc<Node>], (fill, plate, boxed): (bool, bool, bool)) -> Option<Node> {
+    if !fill && n.visible && !shown_strokes_paint(n, plate) {
+        let marks = marks_of(n, boxed, false);
+        if boxed || marks.is_some() {
+            return marks;
+        }
+    }
+    let mut group = with_members(n, children.iter().filter_map(|c| pieces_of(c, fill, plate, boxed).map(Arc::new)).collect())?;
+    if fill {
+        remove_visible_crop_marks(&mut group);
+    } else if boxed || !n.appearance.items.is_empty() && children.iter().any(|c| holds_marks_alone(c, plate)) {
+        keep_paint_inside_marks(&mut group, plate);
+    }
+    Some(group)
 }
 
 /// What a clipping path paints ([`Node::clip_paint`]).
 #[derive(Clone, Debug, Default)]
 pub struct ClipPaint {
-    /// The clipping path with only its fills: painted behind the clipped art (inside the clip).
+    /// A text frame or type path, painted once behind the glyph clip without clipping to it.
+    pub background: Option<Node>,
+    /// The clipping path with only its fills, and hidden strokes where an Outline Stroke effect
+    /// takes its settings from them: painted behind the clipped art (inside the clip).
     pub fill: Option<Node>,
     /// The clipping path with only its strokes: painted over the clipped art, not clipped.
     pub stroke: Option<Node>,
+}
+
+impl ClipPaint {
+    /// Keep only the link on each stroke object that also has a fill copy, which carries its name and attributes.
+    pub fn keep_shared_stroke_links(&mut self) {
+        fn keep_links(n: &mut Node, filled: &HashSet<NodeId>) {
+            if filled.contains(&n.id) {
+                n.name = None;
+                if n.extras().attrs.is_some() {
+                    n.edit_attrs(|a| *a = ObjectAttributes { url: std::mem::take(&mut a.url), image_map: a.image_map, ..Default::default() });
+                }
+            }
+            for child in n.children_mut().into_iter().flatten() {
+                keep_links(Arc::make_mut(child), filled);
+            }
+        }
+
+        let (Some(fill), Some(stroke)) = (&self.fill, &mut self.stroke) else { return };
+        let mut filled = HashSet::new();
+        fill.walk(&mut |n| {
+            filled.insert(n.id);
+        });
+        keep_links(stroke, &filled);
+    }
 }
